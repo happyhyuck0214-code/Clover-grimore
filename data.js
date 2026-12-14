@@ -4,9 +4,9 @@
 export const GRADES = {
   seip: {
     id: 'seip',
-    name: '세입',
-    hanja: '洗入',
-    label: '세입(洗入)',
+    name: '세잎',
+    // 잎은 순우리말이라 한자가 없다. 표지에는 이름을 그대로 새긴다 (game.js: book-grade).
+    label: '세잎',
     hint: '마나가 가장 얕게 깃든 책',
     mana: 100,
     power: 1.0,
@@ -15,9 +15,8 @@ export const GRADES = {
   },
   neip: {
     id: 'neip',
-    name: '네입',
-    hanja: '涅入',
-    label: '네입(涅入)',
+    name: '네잎',
+    label: '네잎',
     hint: '마나가 책을 적셔 든 책',
     mana: 160,
     power: 1.12,

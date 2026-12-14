@@ -169,6 +169,8 @@ const R = {
   dist: 7.0,
   pos: new THREE.Vector3(0, 0, 6),
   facing: Math.PI,
+  turn: Math.PI,
+  moveMag: 0,
   hp: 100,
   mp: 100,
   cds: { s1: 0, s2: 0, q: 0, basic: 0 },
@@ -191,6 +193,17 @@ let introDone = false;
 
 // ───────── 유틸 ─────────
 function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+// 두 각도 사이를 최단 경로로 잇는다 (−π~π 차이로 정규화)
+function shortAngle(a, b) {
+  let d = (b - a) % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+// 프레임레이트와 무관한 지수 보간 — dt가 커도 한 번에 목표에 튀지 않는다
+function angleLerp(cur, target, k) {
+  return cur + shortAngle(cur, target) * clamp(k, 0, 1);
+}
 
 function showScreen(id) {
   document.querySelectorAll('.screen').forEach((el) => el.classList.remove('show'));
@@ -514,7 +527,7 @@ function renderDraw() {
         </div>
       </div>
       <button class="btn btn-primary" id="d-attr" style="margin-top:14px">속성 뽑기</button>
-      <p class="fine">등급은 출발선이다. 세입도 마법제에 닿을 수 있다.</p>`;
+      <p class="fine">등급은 출발선이다. 세잎도 마법제에 닿을 수 있다.</p>`;
     $('#d-attr').addEventListener('click', rollAttribute);
   } else if (Draw.step === 2) {
     const a = D.ATTRIBUTES[Draw.attr];
@@ -608,7 +621,7 @@ async function beginRoll() {
     Draw.attr = attr;
     await sleep(850);
     const g = D.GRADES[grade];
-    $('#book-grade').textContent = g.hanja;
+    $('#book-grade').textContent = g.hanja || g.name;
     $('#book-grade').style.color = g.color;
     $('#draw-title').textContent = '등급이 정해졌다';
     $('#draw-sub').textContent = g.hint;
@@ -819,6 +832,7 @@ function enterWorld(char) {
   R.pos.set(char.pos ? char.pos.x : 0, 0, char.pos ? char.pos.z : 6);
   R.yaw = char.yaw || Math.PI;
   R.facing = R.yaw;
+  R.turn = R.yaw;
   R.kills = [];
   R.seq = 0;
   R.cds = { s1: 0, s2: 0, q: 0, basic: 0 };
@@ -859,14 +873,37 @@ window.addEventListener('keyup', (e) => {
   if (k) R.keys[k] = false;
 });
 
-// 마우스/터치 카메라
+// 마우스/터치 카메라 — 한 손가락은 시점 회전, 두 손가락은 핀치 줌 (멀티터치 허용)
 let drag = null;
+let pinch = null;
+const camPointers = new Map();
+
+function camPointDist() {
+  const pts = [...camPointers.values()];
+  if (pts.length < 2) return 0;
+  return Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+}
+
 canvas.addEventListener('pointerdown', (e) => {
   if (!R.running) return;
-  drag = { id: e.pointerId, x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, moved: 0, time: performance.now() };
-  canvas.setPointerCapture?.(e.pointerId);
+  camPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  try { canvas.setPointerCapture?.(e.pointerId); } catch (err) { /* 이미 끝난 포인터 */ }
+  if (camPointers.size === 1) {
+    pinch = null;
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, moved: 0, time: performance.now() };
+  } else if (camPointers.size === 2) {
+    drag = null;
+    pinch = { d: Math.max(1, camPointDist()), dist: R.dist };
+  }
 });
 canvas.addEventListener('pointermove', (e) => {
+  if (!camPointers.has(e.pointerId)) return;
+  camPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pinch && camPointers.size >= 2) {
+    const d = Math.max(1, camPointDist());
+    R.dist = clamp(pinch.dist * (pinch.d / d), 3.0, 9.5);
+    return;
+  }
   if (!drag || e.pointerId !== drag.id) return;
   const dx = e.clientX - drag.x;
   const dy = e.clientY - drag.y;
@@ -876,13 +913,23 @@ canvas.addEventListener('pointermove', (e) => {
   R.yaw -= dx * 0.0055;
   R.pitch = clamp(R.pitch + dy * 0.004, 0.14, 1.15);
 });
-canvas.addEventListener('pointerup', (e) => {
-  if (!drag || e.pointerId !== drag.id) return;
-  const wasTap = drag.moved < 8 && performance.now() - drag.time < 320;
-  drag = null;
-  if (wasTap && e.pointerType === 'mouse') basicAttack();
-});
-canvas.addEventListener('pointercancel', () => { drag = null; });
+function camPointerEnd(e) {
+  if (!camPointers.has(e.pointerId)) return;
+  camPointers.delete(e.pointerId);
+  if (camPointers.size < 2) pinch = null;
+  if (drag && e.pointerId === drag.id) {
+    const wasTap = drag.moved < 8 && performance.now() - drag.time < 320;
+    drag = null;
+    if (wasTap && e.pointerType === 'mouse') basicAttack();
+  }
+  // 핀치가 끝나고 손가락이 하나 남으면, 그 손가락으로 시점을 이어 돌린다 (각도가 튀지 않게)
+  if (!drag && camPointers.size === 1) {
+    const [id, p] = [...camPointers.entries()][0];
+    drag = { id, x: p.x, y: p.y, sx: p.x, sy: p.y, moved: 99, time: performance.now() };
+  }
+}
+canvas.addEventListener('pointerup', camPointerEnd);
+canvas.addEventListener('pointercancel', camPointerEnd);
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('wheel', (e) => {
   if (!R.running) return;
@@ -890,25 +937,39 @@ canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
 }, { passive: false });
 
-// 조이스틱
+// 조이스틱 — 로블록스식 동적 썸스틱: 왼쪽 아래 넓은 영역을 누른 자리가 중심이 된다
 const joyEl = $('#joystick');
 const knob = $('#joy-knob');
+const moveZone = $('#move-zone');
+const JOY_RADIUS = 52;   // 손가락이 중심에서 움직일 수 있는 반경(px) = 최대 속도
+const JOY_DEAD = 0.14;   // 중앙 데드존 — 손떨림으로 서지 않게
 let joyId = null;
+let joyCx = 0, joyCy = 0;
 function joyStart(e) {
+  if (joyId !== null || e.pointerType === 'mouse') return;
   joyId = e.pointerId;
-  R.joy.active = true;
-  joyMove(e);
-  joyEl.setPointerCapture?.(e.pointerId);
+  joyCx = e.clientX;
+  joyCy = e.clientY;
+  const size = joyEl.offsetWidth || 118;
+  joyEl.style.left = (joyCx - size / 2) + 'px';
+  joyEl.style.top = (joyCy - size / 2) + 'px';
+  joyEl.style.bottom = 'auto';
+  joyEl.classList.add('active');
+  R.joy.active = false;
+  R.joy.x = 0; R.joy.y = 0;
+  knob.style.transform = 'translate(0,0)';
+  try { moveZone.setPointerCapture?.(e.pointerId); } catch (err) { /* 이미 끝난 포인터 */ }
+  e.preventDefault();
 }
 function joyMove(e) {
   if (e.pointerId !== joyId) return;
-  const rect = joyEl.getBoundingClientRect();
-  const cx = rect.left + rect.width / 2;
-  const cy = rect.top + rect.height / 2;
-  let dx = (e.clientX - cx) / (rect.width / 2);
-  let dy = (e.clientY - cy) / (rect.height / 2);
+  let dx = (e.clientX - joyCx) / JOY_RADIUS;
+  let dy = (e.clientY - joyCy) / JOY_RADIUS;
   const len = Math.hypot(dx, dy);
   if (len > 1) { dx /= len; dy /= len; }
+  const mag = Math.min(1, len);
+  if (mag < JOY_DEAD) { dx = 0; dy = 0; }
+  R.joy.active = mag >= JOY_DEAD;
   R.joy.x = dx;
   R.joy.y = dy;
   knob.style.transform = `translate(${dx * 34}px, ${dy * 34}px)`;
@@ -920,11 +981,15 @@ function joyEnd(e) {
   R.joy.active = false;
   R.joy.x = 0; R.joy.y = 0;
   knob.style.transform = 'translate(0,0)';
+  joyEl.classList.remove('active');
+  joyEl.style.left = '';
+  joyEl.style.top = '';
+  joyEl.style.bottom = '';
 }
-joyEl.addEventListener('pointerdown', joyStart);
-joyEl.addEventListener('pointermove', joyMove);
-joyEl.addEventListener('pointerup', joyEnd);
-joyEl.addEventListener('pointercancel', joyEnd);
+moveZone.addEventListener('pointerdown', joyStart);
+moveZone.addEventListener('pointermove', joyMove);
+moveZone.addEventListener('pointerup', joyEnd);
+moveZone.addEventListener('pointercancel', joyEnd);
 
 if ('ontouchstart' in window || navigator.maxTouchPoints > 0) document.body.classList.add('touch');
 
@@ -954,21 +1019,27 @@ function updateGame(dt) {
   if (R.joy.active) { ix += R.joy.x; iz -= R.joy.y; }
   const inLen = Math.hypot(ix, iz);
   const moving = inLen > 0.08;
+  // 아날로그 입력 — 조이스틱을 살짝 밀면 천천히, 끝까지 밀면 전력 (키보드는 항상 1)
+  const mag = Math.min(1, inLen);
+  R.moveMag = moving ? mag : 0;
 
   const fwd = new THREE.Vector3(Math.sin(R.yaw), 0, Math.cos(R.yaw));
-  const right = new THREE.Vector3(Math.cos(R.yaw), 0, -Math.sin(R.yaw));
+  // 카메라가 보는 쪽(fwd)의 화면 오른쪽 = fwd × up = (−cos, 0, sin)
+  const right = new THREE.Vector3(-Math.cos(R.yaw), 0, Math.sin(R.yaw));
   const dir = new THREE.Vector3();
   if (moving) {
     dir.copy(fwd).multiplyScalar(iz).addScaledVector(right, ix).normalize();
-    R.facing = Math.atan2(dir.x, dir.z);
+    R.turn = Math.atan2(dir.x, dir.z);
   }
+  // 캐릭터는 목표 방향으로 최단 각도 보간으로 돈다 (즉시 스냅하지 않음)
+  R.facing = angleLerp(R.facing, R.turn, 1 - Math.exp(-14 * dt));
 
   const speed = 5.4 * (P.derived ? P.derived.moveMul : 1);
   if (R.dashTime > 0) {
     R.dashTime -= dt;
     R.pos.addScaledVector(R.dashDir, 16 * dt);
   } else if (moving) {
-    R.pos.addScaledVector(dir, speed * dt);
+    R.pos.addScaledVector(dir, speed * mag * dt);
   }
 
   // 경계와 건물 충돌
@@ -1123,11 +1194,11 @@ function dash() {
   if (R.keys.a) ix -= 1;
   if (R.joy.active) { ix += R.joy.x; iz -= R.joy.y; }
   const fwd = new THREE.Vector3(Math.sin(R.yaw), 0, Math.cos(R.yaw));
-  const right = new THREE.Vector3(Math.cos(R.yaw), 0, -Math.sin(R.yaw));
+  const right = new THREE.Vector3(-Math.cos(R.yaw), 0, Math.sin(R.yaw));
   const dir = new THREE.Vector3().copy(fwd).multiplyScalar(iz).addScaledVector(right, ix);
   if (dir.lengthSq() < 0.01) dir.copy(fwd);
   R.dashDir.copy(dir.normalize());
-  R.facing = Math.atan2(R.dashDir.x, R.dashDir.z);
+  R.turn = Math.atan2(R.dashDir.x, R.dashDir.z);
   sfx('dash');
   const ring = R.world.castRing;
   ring.material.opacity = 1;

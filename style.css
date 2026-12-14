@@ -574,6 +574,10 @@ body { position: fixed; inset: 0; touch-action: none; }
 /* ───────── HUD ───────── */
 #scr-game { overflow: hidden; }
 #scr-game.show { display: block; }
+/* 화면 전체를 덮는 <section>이 캔버스 포인터를 삼키면 시점 드래그가 죽는다.
+   빈 곳은 캔버스로 통과시키고, 실제로 누를 것들(#hud 자식·모달)만 받는다. */
+#scr-game, #scr-game.show { pointer-events: none; }
+#scr-game .modal { pointer-events: auto; }
 #hud { position: absolute; inset: 0; pointer-events: none; }
 #hud > * { pointer-events: auto; }
 #hud > .dmg-layer, #hud > .toast, #hud > .hint { pointer-events: none; }
@@ -790,16 +794,34 @@ body { position: fixed; inset: 0; touch-action: none; }
 .touch-pad { display: none; }
 body.touch .touch-pad { display: block; }
 
+/* 로블록스식 동적 썸스틱 — 왼쪽 아래 넓은 영역을 누른 자리에 조이스틱이 생긴다 */
+.move-zone {
+  position: absolute;
+  left: 0;
+  bottom: calc(96px + var(--safe-bottom));
+  width: 54%;
+  height: 38%;   /* 위쪽은 시점 드래그·핀치 몫으로 비워 둔다 */
+  touch-action: none;
+}
+
 .joystick {
   position: absolute;
   left: 18px;
-  bottom: calc(84px + var(--safe-bottom));
+  bottom: calc(104px + var(--safe-bottom));
   width: 118px;
   height: 118px;
   border-radius: 50%;
   background: radial-gradient(circle, rgba(9, 18, 13, .34), rgba(9, 18, 13, .18));
   border: 1px solid rgba(216, 180, 90, .18);
   touch-action: none;
+  pointer-events: none;      /* 터치는 .move-zone이 받는다 */
+  opacity: .6;
+  transition: opacity .12s ease, background .12s ease, border-color .12s ease;
+}
+.joystick.active {
+  opacity: 1;
+  background: radial-gradient(circle, rgba(216, 180, 90, .22), rgba(9, 18, 13, .3));
+  border-color: rgba(216, 180, 90, .38);
 }
 .joy-ring { position: absolute; inset: 14px; border-radius: 50%; border: 1px dashed rgba(244, 232, 204, .14); }
 .joy-knob {
