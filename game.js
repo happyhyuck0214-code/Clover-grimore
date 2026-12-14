@@ -171,6 +171,11 @@ const R = {
   facing: Math.PI,
   turn: Math.PI,
   moveMag: 0,
+  posY: 0,          // 점프 높이 (지면 = 0)
+  velY: 0,          // 수직 속도
+  jumpHeld: false,  // Space·점프 버튼을 누르고 있는가 (로블록스식 연속 점프)
+  shiftLock: false, // 시프트락 켜짐
+  pointerLock: false,
   hp: 100,
   mp: 100,
   cds: { s1: 0, s2: 0, q: 0, basic: 0 },
@@ -837,6 +842,9 @@ function enterWorld(char) {
   R.seq = 0;
   R.cds = { s1: 0, s2: 0, q: 0, basic: 0 };
   R.dashTime = 0;
+  R.posY = 0;
+  R.velY = 0;
+  R.jumpHeld = false;
 
   if (!createWorldStage()) return;
 
@@ -846,7 +854,7 @@ function enterWorld(char) {
   updateHud(true);
   R.zone = 'village';
   showToast(`${P.name} — ${D.GRADES[P.grade].label} · ${D.ATTRIBUTES[P.attr].hanja} ${D.ATTRIBUTES[P.attr].name}`, false, 2600);
-  setTimeout(() => showToast('WASD 이동 · 1·2 스킬 · Q 대시 — 슬라임을 잡아 레벨을 올려 보세요', false, 3200), 2700);
+  setTimeout(() => showToast('WASD 이동 · Space 점프 · Shift 시프트락 · 1·2 스킬 · Q 대시', false, 3200), 2700);
   if (P.guest) setTimeout(() => showToast('비회원 체험 — 이 화면을 닫으면 진행이 저장되지 않습니다', false, 3600), 6100);
   lastFrame = performance.now();
   Net.tick({ seq: 0, pos: { x: R.pos.x, z: R.pos.z }, yaw: R.yaw, hp: R.hp, mp: R.mp, kills: [] }).catch(() => {});
@@ -855,6 +863,60 @@ function enterWorld(char) {
 
 // ───────── 입력 ─────────
 const MOVE_KEYS = { KeyW: 'w', KeyA: 'a', KeyS: 's', KeyD: 'd', ArrowUp: 'w', ArrowLeft: 'a', ArrowDown: 's', ArrowRight: 'd' };
+
+// 로블록스식 점프 수치 — 가볍고 경쾌하게 뜨는 느낌 (체공 약 0.7초, 높이 약 1.6)
+const JUMP_VEL = 9.2;
+const GRAVITY = 26;
+
+function tryJump() {
+  if (!R.running || R.dead) return;
+  if (R.posY > 0.001 || R.velY > 0) return; // 공중에서는 다시 뛰지 않는다 (착지하면 누르고 있는 동안 또 뛴다)
+  R.velY = JUMP_VEL;
+  R.posY = 0.0001;
+  sfx('jump');
+}
+
+// ───────── 시프트락 (로블록스 Shift Lock) ─────────
+// 켜면: 십자선 · 캐릭터는 항상 카메라 정면을 봄 · 카메라는 오른쪽 어깨로 비켜남 · 마우스 포인터 잠금(가능하면)
+function setShiftLock(on) {
+  R.shiftLock = !!on;
+  const btn = $('#btn-shiftlock');
+  if (btn) {
+    btn.classList.toggle('on', R.shiftLock);
+    btn.setAttribute('aria-pressed', R.shiftLock ? 'true' : 'false');
+  }
+  const cross = $('#crosshair');
+  if (cross) cross.hidden = !R.shiftLock;
+  if (R.shiftLock) {
+    // 켜는 순간 카메라 정면을 본다(로블록스와 같다)
+    R.facing = R.yaw;
+    R.turn = R.yaw;
+    // 마우스를 누르지 않고도 시점이 도는 포인터 잠금을 시도한다.
+    // 막혔거나(권한·모바일) ESC로 풀려도 아래 드래그로 계속 시점이 돌아간다.
+    const touchOnly = document.body.classList.contains('touch');
+    if (!touchOnly && document.pointerLockElement !== canvas && canvas.requestPointerLock) {
+      try {
+        const res = canvas.requestPointerLock();
+        if (res && typeof res.catch === 'function') res.catch(() => {});
+      } catch (e) { /* 포인터 잠금을 못 해도 드래그로 동작한다 */ }
+    }
+  } else if (document.pointerLockElement === canvas && document.exitPointerLock) {
+    try { document.exitPointerLock(); } catch (e) { /* 무시 */ }
+  }
+  sfx('ui');
+}
+
+function toggleShiftLock() { setShiftLock(!R.shiftLock); }
+
+// 포인터 잠금 상태면 마우스 움직임량으로 시점을 돌린다 (드래그 없이)
+document.addEventListener('pointerlockchange', () => {
+  R.pointerLock = document.pointerLockElement === canvas;
+});
+document.addEventListener('mousemove', (e) => {
+  if (!R.running || document.pointerLockElement !== canvas) return;
+  R.yaw -= (e.movementX || 0) * 0.0028;
+  R.pitch = clamp(R.pitch + (e.movementY || 0) * 0.0022, 0.14, 1.15);
+});
 
 window.addEventListener('keydown', (e) => {
   if (!R.running) return;
@@ -866,11 +928,23 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'Digit2') { useSkill(2); e.preventDefault(); }
   if (e.code === 'KeyK') { toggleStats(); e.preventDefault(); }
   if (e.code === 'Escape') { toggleMenu(); e.preventDefault(); }
-  if (e.code === 'Space') { basicAttack(); e.preventDefault(); }
+  // Space = 점프 (누르고 있으면 착지 즉시 다시 뛴다). 기본 공격은 마우스 클릭/탭이다.
+  if (e.code === 'Space') { R.jumpHeld = true; tryJump(); e.preventDefault(); return; }
+  // Shift(좌·우) = 시프트락 토글 — 로블록스 기본 조작과 같다
+  if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+    if (!e.repeat) toggleShiftLock();
+    e.preventDefault();
+  }
 });
 window.addEventListener('keyup', (e) => {
   const k = MOVE_KEYS[e.code];
   if (k) R.keys[k] = false;
+  if (e.code === 'Space') R.jumpHeld = false;
+});
+// 창을 잃으면 눌린 키를 모두 뗀 것으로 본다 — Space가 붙어 있으면 계속 점프하게 된다
+window.addEventListener('blur', () => {
+  for (const k of Object.keys(R.keys)) R.keys[k] = false;
+  R.jumpHeld = false;
 });
 
 // 마우스/터치 카메라 — 한 손가락은 시점 회전, 두 손가락은 핀치 줌 (멀티터치 허용)
@@ -910,8 +984,10 @@ canvas.addEventListener('pointermove', (e) => {
   drag.x = e.clientX;
   drag.y = e.clientY;
   drag.moved += Math.abs(dx) + Math.abs(dy);
-  R.yaw -= dx * 0.0055;
-  R.pitch = clamp(R.pitch + dy * 0.004, 0.14, 1.15);
+  // 터치가 무르지 답답하지 않게: 손가락은 더 크게, 마우스는 그대로. 오른쪽으로 밀면 시점이 오른쪽으로 돈다.
+  const sens = e.pointerType === 'touch' ? 0.0075 : 0.0055;
+  R.yaw -= dx * sens;
+  R.pitch = clamp(R.pitch + dy * (e.pointerType === 'touch' ? 0.0046 : 0.004), 0.14, 1.15);
 });
 function camPointerEnd(e) {
   if (!camPointers.has(e.pointerId)) return;
@@ -1000,6 +1076,33 @@ $('#slot-1').addEventListener('click', () => useSkill(1));
 $('#slot-2').addEventListener('click', () => useSkill(2));
 $('#slot-q').addEventListener('click', dash);
 
+// 점프 버튼 — 누르고 있으면 착지 즉시 다시 뛴다(Space와 같은 동작)
+const jumpBtn = $('#btn-jump');
+if (jumpBtn) {
+  const jumpDown = (e) => {
+    e.preventDefault();
+    R.jumpHeld = true;
+    jumpBtn.classList.add('on');
+    tryJump();
+  };
+  const jumpUp = () => {
+    R.jumpHeld = false;
+    jumpBtn.classList.remove('on');
+  };
+  jumpBtn.addEventListener('pointerdown', jumpDown);
+  jumpBtn.addEventListener('pointerup', jumpUp);
+  jumpBtn.addEventListener('pointercancel', jumpUp);
+  jumpBtn.addEventListener('pointerleave', jumpUp);
+  jumpBtn.addEventListener('contextmenu', (e) => e.preventDefault());
+}
+
+// 시프트락 토글 버튼 (모바일·PC 공용)
+const shiftBtn = $('#btn-shiftlock');
+if (shiftBtn) {
+  shiftBtn.addEventListener('click', () => toggleShiftLock());
+  shiftBtn.setAttribute('aria-pressed', 'false');
+}
+
 // ───────── 게임 루프 ─────────
 const clock = new THREE.Clock();
 
@@ -1009,6 +1112,14 @@ function updateGame(dt) {
 
   // 쿨다운
   for (const k of Object.keys(R.cds)) R.cds[k] = Math.max(0, R.cds[k] - dt);
+
+  // ── 점프 ── 로블록스처럼 Space/점프 버튼을 누르고 있으면 착지하는 순간 다시 뛴다
+  if (R.jumpHeld && !R.dead && R.posY <= 0.001 && R.velY <= 0) tryJump();
+  if (R.posY > 0.001 || R.velY > 0) {
+    R.velY -= GRAVITY * dt;
+    R.posY += R.velY * dt;
+    if (R.posY <= 0) { R.posY = 0; R.velY = 0; }
+  }
 
   // 이동 입력
   let ix = 0, iz = 0;
@@ -1029,10 +1140,17 @@ function updateGame(dt) {
   const dir = new THREE.Vector3();
   if (moving) {
     dir.copy(fwd).multiplyScalar(iz).addScaledVector(right, ix).normalize();
-    R.turn = Math.atan2(dir.x, dir.z);
+    if (!R.shiftLock) R.turn = Math.atan2(dir.x, dir.z);
   }
-  // 캐릭터는 목표 방향으로 최단 각도 보간으로 돈다 (즉시 스냅하지 않음)
-  R.facing = angleLerp(R.facing, R.turn, 1 - Math.exp(-14 * dt));
+  if (R.shiftLock) {
+    // 시프트락: 몸은 카메라 정면(R.yaw)에 고정된다 — A/D는 게걸음, S는 뒷걸음치고
+    // 기본공격·스킬은 바라보는 쪽으로 바로 나간다 (로블록스 시프트락과 같다)
+    R.turn = R.yaw;
+    R.facing = R.yaw;
+  } else {
+    // 캐릭터는 목표 방향으로 최단 각도 보간으로 돈다 (즉시 스냅하지 않음)
+    R.facing = angleLerp(R.facing, R.turn, 1 - Math.exp(-14 * dt));
+  }
 
   const speed = 5.4 * (P.derived ? P.derived.moveMul : 1);
   if (R.dashTime > 0) {
@@ -1056,7 +1174,7 @@ function updateGame(dt) {
   }
 
   if (!R.dead) {
-    world.setPlayerPosition(R.pos.x, R.pos.z, R.facing, moving || R.dashTime > 0);
+    world.setPlayerPosition(R.pos.x, R.pos.z, R.facing, moving || R.dashTime > 0, R.posY);
     world.alive = true;
   }
 
@@ -1065,7 +1183,7 @@ function updateGame(dt) {
   R.hp = Math.min(P.derived.maxHp, R.hp + 1.4 * dt);
 
   world.update(dt);
-  world.updateCamera(world.camera, R.yaw, R.pitch, R.dist);
+  world.updateCamera(world.camera, R.yaw, R.pitch, R.dist, R.shiftLock);
 
   // 서버 tick
   if (P.loggedIn && !P.guest) {
@@ -1257,6 +1375,8 @@ function die() {
     R.mp = P.derived.maxMp;
     R.dead = false;
     R.dashTime = 0;
+    R.posY = 0;
+    R.velY = 0;
     sendTick();
   }, 1400);
 }
@@ -1553,6 +1673,10 @@ window.addEventListener('pagehide', () => {
     } catch (e) {}
   }
 });
+
+// ───────── 진단 · 테스트용 ─────────
+// 지금 상태를 읽어 볼 수 있게 열어만 둔다 (게임 로직은 이 객체를 쓰지 않는다).
+window.CG = { R, P, Draw, D, state: () => ({ posY: R.posY, velY: R.velY, yaw: R.yaw, pitch: R.pitch, facing: R.facing, turn: R.turn, shiftLock: R.shiftLock, x: R.pos.x, z: R.pos.z, running: R.running, compat: compatMode }) };
 
 // ───────── 부팅 ─────────
 // 인라인 부트스트랩이 준비 전에 받아 둔 탭을 넘겨받는다(없으면 그냥 지나간다).

@@ -275,11 +275,13 @@ export function buildAvatar(cfg) {
   armL.add(book);
 
   figure.scale.setScalar(bodyType.scale);
-  root.add(shadowDisc(0.45));
+  // 그림자는 parts.shadow로 따로 들고 있는다 — 점프로 몸이 떠도 그림자는 지면(y=0)에 남아야 한다
+  const shadow = shadowDisc(0.45);
+  root.add(shadow);
 
   return {
     root,
-    parts: { legL, legR, armL, armR, head, torso, figure, book },
+    parts: { legL, legR, armL, armR, head, torso, figure, book, shadow },
   };
 }
 
@@ -311,6 +313,8 @@ export class World {
     this.onSlimeDie = null;
     this.playerPos = new THREE.Vector3(0, 0, 6);
     this.playerYaw = Math.PI;
+    this.playerHeight = 0;   // 점프 높이 (발이 지면에서 뜬 만큼). playerPos.y는 0으로 둔다 — 거리 계산이 2D와 같아야 한다
+    this.camTargetY = 1.5;   // 카메라가 보는 높이 (점프하면 부드럽게 따라 올라간다)
     this.alive = true;
     this.obstacles = [];
     this.remote = new Map();
@@ -525,9 +529,11 @@ export class World {
     this.scene.add(this.castRing);
   }
 
-  setPlayerPosition(x, z, yaw, moving) {
+  // y(기본 0)는 점프 높이다. 몸은 y만큼 뜨고, 그림자는 지면에 남아 작아지고 옅어진다.
+  setPlayerPosition(x, z, yaw, moving, y = 0) {
     this.playerPos.set(x, 0, z);
-    this.player.position.set(x, 0, z);
+    this.playerHeight = Math.max(0, y || 0);
+    this.player.position.set(x, this.playerHeight, z);
     this.player.rotation.y = yaw;
     const t = this.clock;
     const swing = moving ? Math.sin(t * 11) * 0.7 : Math.sin(t * 2.2) * 0.06;
@@ -537,6 +543,14 @@ export class World {
     parts.armL.rotation.x = -swing * 0.75;
     parts.armR.rotation.x = swing * 0.75;
     parts.figure.position.y = moving ? Math.abs(Math.sin(t * 11)) * 0.06 : Math.sin(t * 2.2) * 0.02;
+    // 그림자는 늘 지면에: 몸이 뜬 만큼 아래로 내리고, 높이에 따라 작고 옅게
+    const sh = parts.shadow;
+    if (sh) {
+      const k = clamp01(1 - this.playerHeight / 3.2);
+      sh.position.y = 0.03 - this.playerHeight;
+      sh.scale.setScalar(0.55 + 0.45 * k);
+      sh.material.opacity = 0.22 * (0.35 + 0.65 * k);
+    }
   }
 
   playCast(which) {
@@ -806,6 +820,8 @@ export class World {
     this.castRing.scale.setScalar(Math.min(1.4, this.castRing.scale.x + dt * 2));
     this.castRing.rotation.z += dt * 0.6;
     this.castRing.position.set(this.playerPos.x, 0.04, this.playerPos.z);
+    // 점프 중에는 마법진도 캐릭터를 따라 살짝 떠오른다
+    this.castRing.position.y = 0.04 + this.playerHeight;
   }
 
   setRemotePlayers(players) {
@@ -839,11 +855,21 @@ export class World {
     }
   }
 
-  updateCamera(camera, yaw, pitch, dist) {
+  // shiftLock이 켜지면 카메라와 조준점을 오른쪽 어깨만큼 나란히 비켜서,
+  // 캐릭터가 화면 한가운데 조준선을 가리지 않게 한다(로블록스 시프트락).
+  updateCamera(camera, yaw, pitch, dist, shiftLock = false) {
     camera.aspect = this.renderer.domElement.clientWidth / Math.max(1, this.renderer.domElement.clientHeight);
     camera.fov = camera.aspect < 1 ? 64 : 55;
     camera.updateProjectionMatrix();
-    const target = new THREE.Vector3(this.playerPos.x, 1.5, this.playerPos.z);
+    // 카메라가 보는 높이는 점프를 부드럽게 따라간다 (로블록스처럼 시선이 캐릭터를 놓치지 않게)
+    const wantY = 1.5 + this.playerHeight * 0.45;
+    this.camTargetY += (wantY - this.camTargetY) * 0.35;
+    const target = new THREE.Vector3(this.playerPos.x, this.camTargetY, this.playerPos.z);
+    if (shiftLock) {
+      const off = Math.min(1.15, dist * 0.15);
+      target.x += -Math.cos(yaw) * off;
+      target.z += Math.sin(yaw) * off;
+    }
     const offset = new THREE.Vector3(
       Math.sin(yaw) * Math.cos(pitch) * -dist,
       Math.sin(pitch) * dist + 0.55,

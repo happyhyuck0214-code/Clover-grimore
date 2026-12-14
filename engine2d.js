@@ -224,9 +224,16 @@ class View {
     return res;
   }
   // 마우스/터치 yaw·pitch·dist로 카메라를 플레이어 뒤에 둔다 (3D World.updateCamera와 같은 식)
-  follow(px, pz, yaw, pitch, dist, lerp) {
+  // py: 플레이어가 뜬 높이(점프) · shiftLock: 카메라를 오른쪽 어깨만큼 나란히 비킨다
+  follow(px, pz, yaw, pitch, dist, lerp, py, shiftLock) {
     const cam = this.camera;
-    const tx = px, ty = 1.5, tz = pz;
+    const ty = 1.5 + (py || 0) * 0.45;
+    let tx = px, tz = pz;
+    if (shiftLock) {
+      const off = Math.min(1.15, dist * 0.15);
+      tx += -Math.cos(yaw) * off;
+      tz += Math.sin(yaw) * off;
+    }
     const ox = Math.sin(yaw) * Math.cos(pitch) * -dist;
     const oy = Math.sin(pitch) * dist + 0.55;
     const oz = Math.cos(yaw) * Math.cos(pitch) * -dist;
@@ -296,6 +303,7 @@ function drawAvatar(ctx, sx, sy, u, cfg, o) {
   const raise = clamp01(op.raise || 0);
   const turn = Math.max(-1, Math.min(1, op.turn || 0));
   const alpha = op.alpha == null ? 1 : op.alpha;
+  const airLift = Math.max(0, op.lift || 0);   // 점프로 발이 뜬 픽셀 (그림자는 지면에 남는다)
   const bt = BODY_TYPES[cfg.body] || BODY_TYPES[1];
   const H = 2.0 * u * bt.scale;
   if (H < 3) return;
@@ -318,7 +326,8 @@ function drawAvatar(ctx, sx, sy, u, cfg, o) {
   const armH = H * 0.27;
   const headH = H * 0.27 * (bt.head || 1);
   const headW = headH * 1.02;
-  const hipY = sy - legH - bob;
+  const bodyY = sy - airLift;   // 몸의 발 높이 — 그림자만 지면(sy)에 둔다
+  const hipY = bodyY - legH - bob;
   const torTopY = hipY - torH * 0.94;
   const shoulderY = torTopY + torH * 0.12;
   const headTopY = torTopY - headH * 0.94;
@@ -330,8 +339,12 @@ function drawAvatar(ctx, sx, sy, u, cfg, o) {
   const side = facing === 'left' || facing === 'right';
   const back = facing === 'back';
 
-  // 발밑 그림자
-  ellipseFill(ctx, 0, sy, H * 0.19, H * 0.055, 'rgba(16,26,16,.24)');
+  // 발밑 그림자 — 뜬 만큼 작고 옅어진다
+  {
+    const k = clamp01(1 - airLift / (H * 2.2));
+    const sh = 0.55 + 0.45 * k;
+    ellipseFill(ctx, 0, sy, H * 0.19 * sh, H * 0.055 * sh, 'rgba(16,26,16,' + (0.24 * (0.35 + 0.65 * k)).toFixed(3) + ')');
+  }
 
   // 뒤로 흐르는 머리 — 몸통 뒤에 깔린다
   if (style === 5) {
@@ -505,6 +518,7 @@ export class World2D {
     this.onPlayerHit = null;
     this.onSlimeDie = null;
     this.playerPos = new THREE.Vector3(0, 0, 6);
+    this.playerHeight = 0;   // 점프 높이 (3D World와 같은 이름)
     this.playerYaw = Math.PI;
     this.moving = false;
     this.attackPose = 0;
@@ -635,9 +649,11 @@ export class World2D {
   }
 
   // ── 플레이어 ──
-  setPlayerPosition(x, z, yaw, moving) {
+  setPlayerPosition(x, z, yaw, moving, y = 0) {
     this.playerPos.set(x, 0, z);
+    this.playerHeight = Math.max(0, y || 0);
     this.player.position.copy(this.playerPos);
+    this.player.position.y = this.playerHeight;
     this.player.rotation.y = yaw;
     this.playerYaw = yaw;
     this.moving = !!moving;
@@ -845,12 +861,12 @@ export class World2D {
     this.castRing.scale.setScalar(Math.min(1.4, this.castRing.scale.v + dt * 2));
   }
 
-  updateCamera(camera, yaw, pitch, dist) {
+  updateCamera(camera, yaw, pitch, dist, shiftLock = false) {
     this.camYaw = yaw;
     this.camPitch = pitch;
     this.camDist = dist;
     this.view.pitch = pitch;
-    this.view.follow(this.playerPos.x, this.playerPos.z, yaw, pitch, dist, 0.35);
+    this.view.follow(this.playerPos.x, this.playerPos.z, yaw, pitch, dist, 0.35, this.playerHeight, shiftLock);
   }
 
   // ── 그리기 ──
@@ -1054,6 +1070,7 @@ export class World2D {
           facing,
           swing,
           bob,
+          lift: this.playerHeight * u,   // 점프: 몸만 뜨고 그림자는 지면에
           raise: this.attackPose > 0 ? 1 : 0,
         });
         break;
@@ -1065,9 +1082,9 @@ export class World2D {
 
   drawEffects(ctx, view) {
     const a = {};
-    // 발밑 마법진
+    // 발밑 마법진 (점프하면 캐릭터를 따라 뜨다)
     if (this.castRing.material.opacity > 0.02) {
-      view.project(this.playerPos.x, 0.04, this.playerPos.z, a);
+      view.project(this.playerPos.x, 0.04 + this.playerHeight, this.playerPos.z, a);
       if (!a.behind) {
         const k = this.castRing.scale.v;
         const rx = 0.85 * a.scale * k;

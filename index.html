@@ -138,6 +138,12 @@
       <button class="icon-btn" id="btn-menu" title="메뉴 (Esc)">☰</button>
     </div>
 
+    <!-- 시프트락 토글 — 켜면 조준 십자선이 뜨고 캐릭터가 카메라 정면을 본다 -->
+    <button class="shift-btn" id="btn-shiftlock" title="시프트락 (Shift)" aria-pressed="false">
+      <span class="shift-ico">🔒</span><span class="shift-txt">시프트락</span>
+    </button>
+    <div class="crosshair" id="crosshair" hidden aria-hidden="true"><i></i></div>
+
     <div class="skill-bar">
       <button class="skill-slot" id="slot-1">
         <span class="skill-hanja" id="s1-hanja">水</span>
@@ -165,10 +171,11 @@
         <button class="tbtn tbtn-dash" id="btn-dash">대시</button>
         <button class="tbtn tbtn-skill" id="btn-skill1">1</button>
         <button class="tbtn tbtn-skill big" id="btn-skill2">2</button>
+        <button class="tbtn tbtn-jump" id="btn-jump" aria-label="점프">점프</button>
       </div>
     </div>
 
-    <div class="hint" id="hint">WASD 이동 · 마우스 드래그로 시점 · 1·2 스킬 · Q 대시 · 슬라임을 잡아 레벨업</div>
+    <div class="hint" id="hint">WASD 이동 · 드래그로 시점 · Space 점프 · Shift 시프트락 · 1·2 스킬 · Q 대시</div>
     <div class="dmg-layer" id="dmg-layer"></div>
     <div class="toast" id="toast"></div>
   </div>
