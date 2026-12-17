@@ -464,6 +464,51 @@ body { position: fixed; inset: 0; touch-action: none; }
 }
 .hanja-wheel.landed { animation: pop .5s cubic-bezier(.2, 1.4, .4, 1) both; }
 
+/* 속성 분류 태그 · 다섯잎(무효화) 연출 */
+.attr-tags { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-top: 10px; }
+.rarity {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .04em;
+  padding: 3px 9px;
+  border-radius: 999px;
+  color: #cfe6d8;
+  background: rgba(95, 160, 120, .16);
+  border: 1px solid rgba(143, 224, 178, .32);
+}
+.rarity.upper { color: #ffe6a8; background: rgba(216, 180, 90, .16); border-color: rgba(255, 224, 150, .45); box-shadow: 0 0 12px rgba(216, 180, 90, .18); }
+.rarity.null { color: #ffc0bc; background: rgba(190, 40, 50, .2); border-color: rgba(255, 110, 110, .45); }
+.attr-line { font-size: 11px; color: var(--parch-dim); padding: 3px 2px; }
+.nullify-note {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #ffd6d2;
+  background: linear-gradient(180deg, rgba(70, 10, 16, .75), rgba(20, 4, 8, .8));
+  border: 1px solid rgba(255, 90, 90, .35);
+  box-shadow: 0 0 22px rgba(190, 30, 40, .18) inset;
+}
+.btn-nullify {
+  background: linear-gradient(180deg, #7a1220, #2c060c) !important;
+  border-color: rgba(255, 110, 110, .5) !important;
+  color: #ffe4de !important;
+  box-shadow: 0 0 18px rgba(200, 40, 50, .35) !important;
+}
+#scr-draw.nullify-mode::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(circle at 50% 40%, rgba(0, 0, 0, 0), rgba(120, 10, 18, .35) 75%, rgba(40, 2, 6, .55) 100%);
+  animation: nullPulse 2.4s ease-in-out infinite;
+}
+@keyframes nullPulse {
+  0%, 100% { opacity: .55; }
+  50% { opacity: .9; }
+}
+
 .skill-preview { display: grid; gap: 8px; margin-top: 14px; }
 .skill-row {
   display: flex;
@@ -798,56 +843,57 @@ body.touch .touch-pad { display: block; }
 .move-zone {
   position: absolute;
   left: 0;
-  bottom: calc(96px + var(--safe-bottom));
-  width: 54%;
-  height: 38%;   /* 위쪽은 시점 드래그·핀치 몫으로 비워 둔다 */
+  bottom: calc(84px + var(--safe-bottom));
+  width: 58%;
+  height: 36%;   /* 위쪽은 시점 드래그·핀치 몫으로 비워 둔다 (화면 중앙은 항상 캔버스) */
   touch-action: none;
 }
 
 .joystick {
   position: absolute;
-  left: 18px;
-  bottom: calc(104px + var(--safe-bottom));
-  width: 118px;
-  height: 118px;
+  left: 14px;
+  bottom: calc(92px + var(--safe-bottom));
+  width: 150px;
+  height: 150px;
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(9, 18, 13, .34), rgba(9, 18, 13, .18));
-  border: 1px solid rgba(216, 180, 90, .18);
+  background: radial-gradient(circle, rgba(9, 18, 13, .32), rgba(9, 18, 13, .14));
+  border: 1px solid rgba(216, 180, 90, .16);
   touch-action: none;
   pointer-events: none;      /* 터치는 .move-zone이 받는다 */
-  opacity: .6;
-  transition: opacity .12s ease, background .12s ease, border-color .12s ease;
+  opacity: .52;
+  transition: opacity .12s ease, background .12s ease, border-color .12s ease, box-shadow .12s ease;
 }
 .joystick.active {
   opacity: 1;
-  background: radial-gradient(circle, rgba(216, 180, 90, .22), rgba(9, 18, 13, .3));
-  border-color: rgba(216, 180, 90, .38);
+  background: radial-gradient(circle, rgba(216, 180, 90, .18), rgba(9, 18, 13, .34));
+  border-color: rgba(216, 180, 90, .4);
+  box-shadow: 0 0 26px rgba(216, 180, 90, .12) inset;
 }
-.joy-ring { position: absolute; inset: 14px; border-radius: 50%; border: 1px dashed rgba(244, 232, 204, .14); }
+.joystick.pushed {
+  border-color: rgba(255, 236, 180, .75);
+  box-shadow: 0 0 30px rgba(216, 180, 90, .25);
+}
+.joy-ring { position: absolute; inset: 16px; border-radius: 50%; border: 1px dashed rgba(244, 232, 204, .16); }
 .joy-knob {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 48px;
-  height: 48px;
-  margin: -24px 0 0 -24px;
+  width: 58px;
+  height: 58px;
+  margin: -29px 0 0 -29px;
   border-radius: 50%;
-  background: radial-gradient(circle at 40% 35%, rgba(244, 232, 204, .85), rgba(216, 180, 90, .55));
-  box-shadow: 0 4px 10px rgba(0, 0, 0, .4);
+  background: radial-gradient(circle at 38% 32%, rgba(255, 248, 226, .92), rgba(216, 180, 90, .6));
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .45), 0 0 0 2px rgba(255, 240, 198, .18);
 }
+
+/* 오른손 엄지 무리 — 엄지 호를 따라 배치하고 서로 겹치지 않게 띄운다 */
 .touch-actions {
   position: absolute;
-  right: 16px;
-  bottom: calc(96px + var(--safe-bottom));
-  display: grid;
-  grid-template-columns: repeat(2, auto);
-  gap: 10px;
-  justify-items: end;
-  align-items: end;
+  inset: 0;
+  pointer-events: none;
 }
 .tbtn {
-  width: 62px;
-  height: 62px;
+  position: absolute;
   border-radius: 50%;
   border: 1px solid rgba(216, 180, 90, .35);
   background: radial-gradient(circle at 40% 35%, rgba(40, 70, 52, .95), rgba(9, 18, 13, .95));
@@ -856,22 +902,57 @@ body.touch .touch-pad { display: block; }
   font-size: 13px;
   font-weight: 800;
   box-shadow: 0 6px 16px rgba(0, 0, 0, .45);
+  pointer-events: auto;
+  touch-action: manipulation;
+  overflow: hidden;
+  padding: 0;
+  transition: transform .06s ease, filter .12s ease;
 }
-.tbtn-dash { width: 54px; height: 54px; font-size: 11px; color: var(--gold); }
-.tbtn-skill.big { width: 74px; height: 74px; font-size: 17px; }
-/* 점프 — 로블록스처럼 오른쪽 아래 모서리의 가장 큰 버튼, 누르고 있으면 연속 점프 */
+/* 쿨다운 — 버튼 위에 시계방향으로 어둡게 덮인다 */
+.tbtn::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: 50%;
+  background: conic-gradient(rgba(4, 8, 6, .74) var(--p, 0%), rgba(0, 0, 0, 0) 0);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .1s;
+}
+.tbtn.cd-on::after { opacity: 1; }
+.tbtn-dash { right: 166px; bottom: calc(210px + var(--safe-bottom)); width: 54px; height: 54px; font-size: 11px; color: var(--gold); }
+.tbtn-skill { right: 90px; bottom: calc(196px + var(--safe-bottom)); width: 58px; height: 58px; font-size: 17px; color: #ffe9b8; }
+.tbtn-skill.big { right: 16px; bottom: calc(196px + var(--safe-bottom)); width: 66px; height: 66px; font-size: 19px; }
+/* 점프 — 오른쪽 아래 공격 버튼 옆, 누르고 있으면 연속 점프 */
 .tbtn-jump {
-  width: 84px;
-  height: 84px;
-  font-size: 15px;
+  right: 112px;
+  bottom: calc(96px + var(--safe-bottom));
+  width: 76px;
+  height: 76px;
+  font-size: 14px;
   letter-spacing: .02em;
   color: #201705;
   background: radial-gradient(circle at 40% 32%, #ffeeb8, #d8b45a 62%, #a8832c);
   border-color: rgba(255, 236, 180, .85);
   box-shadow: 0 6px 16px rgba(0, 0, 0, .45), 0 0 0 3px rgba(216, 180, 90, .14);
 }
-.tbtn-jump.on { filter: brightness(1.16); transform: translateY(1px); }
+/* 공격 — 오른손 엄지의 주 버튼 (가장 크다) */
+.tbtn-attack {
+  right: 16px;
+  bottom: calc(96px + var(--safe-bottom));
+  width: 88px;
+  height: 88px;
+  font-size: 16px;
+  color: #fff6e2;
+  background: radial-gradient(circle at 40% 32%, #4f8f6a, #245239 62%, #143024);
+  border-color: rgba(143, 232, 178, .7);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .5), 0 0 0 4px rgba(95, 200, 160, .12);
+}
+.tbtn-jump.on, .tbtn-attack.on { filter: brightness(1.16); transform: translateY(1px) scale(.98); }
 .tbtn:active { filter: brightness(1.3); }
+
+/* 터치에서는 하단 가운데 스킬 바를 숨긴다 (오른손 버튼이 그 역할을 한다) */
+body.touch .skill-bar { display: none; }
 
 /* ── 시프트락 토글 · 조준 십자선 ── */
 .shift-btn {
@@ -903,7 +984,7 @@ body.touch .touch-pad { display: block; }
 }
 .shift-btn.on .shift-ico { filter: none; }
 /* 터치에서는 점프·스킬 버튼 무더기 위로 올린다 (엄지로 닿는 오른쪽 가장자리) */
-body.touch .shift-btn { right: 16px; bottom: calc(266px + var(--safe-bottom)); }
+body.touch .shift-btn { right: 16px; bottom: calc(280px + var(--safe-bottom)); }
 
 .crosshair {
   position: absolute;
@@ -934,6 +1015,11 @@ body.touch .shift-btn { right: 16px; bottom: calc(266px + var(--safe-bottom)); }
   background: rgba(255, 236, 180, .95);
   box-shadow: 0 0 4px rgba(0, 0, 0, .8);
 }
+/* 자동 조준이 적을 잡으면 십자선이 붉게 물든다 */
+.crosshair.locked::before,
+.crosshair.locked::after { background: rgba(255, 122, 122, .95); }
+.crosshair.locked > i { background: #ff8f8f; box-shadow: 0 0 8px rgba(255, 90, 90, .9); }
+.crosshair.locked { transform: scale(1.18); transition: transform .12s ease; }
 #hud > .crosshair { pointer-events: none; }
 
 .hint {

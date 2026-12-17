@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#0d1a12">
 <title>클로버 그리모어</title>
-<link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
 <!-- 게임 본체(three.js 약 1.3MB 포함)를 HTML을 읽는 즉시 병렬로 받기 시작한다.
      이게 없으면 game.js를 다 받고 파싱한 뒤에야 세 파일 요청이 시작되어 한 왕복이 더 걸린다. -->
 <link rel="modulepreload" href="three.module.js">
@@ -167,16 +167,18 @@
     <div class="touch-pad" id="touch-pad">
       <div class="move-zone" id="move-zone" aria-hidden="true"></div>
       <div class="joystick" id="joystick"><div class="joy-ring"></div><div class="joy-knob" id="joy-knob"></div></div>
-      <div class="touch-actions">
-        <button class="tbtn tbtn-dash" id="btn-dash">대시</button>
-        <button class="tbtn tbtn-skill" id="btn-skill1">1</button>
-        <button class="tbtn tbtn-skill big" id="btn-skill2">2</button>
-        <!-- 점프 — 누르고 있으면 착지 즉시 다시 뛴다 (PC Space와 같은 동작, 제일 큰 엄지 자리) -->
+      <div class="touch-actions" id="touch-actions">
+        <button class="tbtn tbtn-skill" id="btn-skill1" aria-label="스킬 1">1</button>
+        <button class="tbtn tbtn-skill big" id="btn-skill2" aria-label="스킬 2">2</button>
+        <button class="tbtn tbtn-dash" id="btn-dash" aria-label="대시">대시</button>
+        <!-- 점프 — 톡 누르면 공중에서 한 번 더, 누르고 있으면 착지 즉시 다시 뛴다 -->
         <button class="tbtn tbtn-jump" id="btn-jump" aria-label="점프">점프</button>
+        <!-- 공격 — 오른손 엄지의 주 버튼. 누르고 있으면 계속 나간다 -->
+        <button class="tbtn tbtn-attack" id="btn-attack" aria-label="공격">공격</button>
       </div>
     </div>
 
-    <div class="hint" id="hint">WASD 이동 · 드래그로 시점 · Space 점프 · Shift 시프트락 · 1·2 스킬 · Q 대시</div>
+    <div class="hint" id="hint">WASD 이동 · 드래그로 시점 · 클릭 기본공격 · Space 점프(공중 한 번 더) · Shift 시프트락 · 1·2 스킬 · Q 대시</div>
     <div class="dmg-layer" id="dmg-layer"></div>
     <div class="toast" id="toast"></div>
   </div>

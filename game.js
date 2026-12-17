@@ -3,10 +3,10 @@
 // 이 파일의 Net.tick()이 매 초 정본 상태를 받아오는 자리이고, 파티 협동이 붙으면
 // 이 호출이 WebSocket push로 바뀐다. (ARCHITECTURE.md 참고)
 import * as THREE from './three.module.js';
-import { localApi } from './local-api.js';
 import { createRenderer, World, Intro, Preview } from './engine.js';
 import * as E2 from './engine2d.js';
 import * as D from './data.js';
+import { localApi } from './local-api.js';
 
 const $ = (sel) => document.querySelector(sel);
 const canvas = $('#view');
@@ -131,11 +131,11 @@ function storeRemove(key) {
 }
 
 // ───────── 상태 ─────────
-// 웹 버전(GitHub Pages)에는 Flask 서버가 없다. api/*는 local-api.js가 브라우저
-// localStorage 안에서 서버(app.py)와 같은 규칙으로 판정해서 돌려준다.
 const Net = {
   token: storeGet('cg_token') || '',
   async call(path, body) {
+    // 웹 버전(GitHub Pages)에는 Flask 서버가 없다. api/*는 local-api.js가 브라우저
+    // localStorage 안에서 서버(app.py)와 같은 규칙으로 판정해서 돌려준다.
     return localApi(path, body, this.token);
   },
   async tick(body) {
@@ -163,10 +163,12 @@ const P = {
 const R = {
   world: null,
   keys: Object.create(null),
-  joy: { x: 0, y: 0, active: false },
-  yaw: Math.PI,
-  pitch: 0.32,
-  dist: 7.0,
+  joy: { x: 0, y: 0, active: false, mag: 0 },
+  yaw: Math.PI,       // 시점 목표 각도 (입력이 바로 바꾼다)
+  camYaw: Math.PI,    // 화면이 실제로 따라가는 각도 (부드러운 감속)
+  pitch: 0.34,
+  camPitch: 0.34,
+  dist: 8.2,
   pos: new THREE.Vector3(0, 0, 6),
   facing: Math.PI,
   turn: Math.PI,
@@ -174,6 +176,11 @@ const R = {
   posY: 0,          // 점프 높이 (지면 = 0)
   velY: 0,          // 수직 속도
   jumpHeld: false,  // Space·점프 버튼을 누르고 있는가 (로블록스식 연속 점프)
+  jumpsLeft: 1,     // 공중에서 한 번 더 (더블 점프)
+  jumpCooldown: 0,  // 착지 직후 아주 짧은 숨고르기 (연속 점프가 기계처럼 튀지 않게)
+  attackHeld: false, // 공격 버튼을 누르고 있는가 (쿨다운마다 자동 연사)
+  jumpLock: false,  // (예약) 점프 입력 잠금
+  wasAir: false,
   shiftLock: false, // 시프트락 켜짐
   pointerLock: false,
   hp: 100,
@@ -181,6 +188,10 @@ const R = {
   cds: { s1: 0, s2: 0, q: 0, basic: 0 },
   dashTime: 0,
   dashDir: new THREE.Vector3(0, 0, -1),
+  iframe: 0,
+  castPose: 0,
+  atkPose: 0,
+  target: null,     // 자동 조준이 잡은 적 (표시용)
   kills: [],
   seq: 0,
   tickAcc: 0,
@@ -250,32 +261,62 @@ function audio() {
   return actx;
 }
 
+// 효과음 — 오실레이터 여러 겹 + (필요하면) 잡음. 파일 없이 만든다.
+const SFX_TABLE = {
+  cast: { tones: [['triangle', 420, 760, 0.06], ['sine', 840, 1200, 0.03]], d: 0.18 },
+  attack: { tones: [['square', 520, 240, 0.035], ['triangle', 260, 160, 0.03]], d: 0.1 },
+  hit: { tones: [['square', 220, 90, 0.045], ['sine', 440, 120, 0.02]], d: 0.1, noise: 0.05 },
+  kill: { tones: [['triangle', 320, 660, 0.05], ['sine', 880, 1320, 0.03]], d: 0.2 },
+  coin: { tones: [['sine', 980, 1460, 0.05], ['triangle', 1460, 1980, 0.02]], d: 0.14 },
+  level: { tones: [['sine', 523, 784, 0.07], ['sine', 784, 1046, 0.05], ['triangle', 1046, 1568, 0.02]], d: 0.5 },
+  hurt: { tones: [['sawtooth', 190, 70, 0.05], ['square', 120, 60, 0.02]], d: 0.22, noise: 0.06 },
+  ui: { tones: [['sine', 660, 880, 0.035]], d: 0.07 },
+  dash: { tones: [['triangle', 340, 90, 0.045], ['sine', 700, 200, 0.02]], d: 0.18, noise: 0.03 },
+  jump: { tones: [['triangle', 330, 640, 0.04], ['sine', 640, 900, 0.02]], d: 0.14 },
+  land: { tones: [['sine', 150, 80, 0.05]], d: 0.1, noise: 0.04 },
+  draw: { tones: [['sine', 220, 440, 0.05], ['triangle', 440, 660, 0.03]], d: 0.55 },
+  nullify: { tones: [['sawtooth', 120, 60, 0.06], ['square', 480, 120, 0.03]], d: 0.3, noise: 0.05 },
+};
+
 function sfx(kind) {
   if (muted) return;
   const ctx = audio();
   if (!ctx) return;
   const now = ctx.currentTime;
-  const o = ctx.createOscillator();
-  const g = ctx.createGain();
-  o.connect(g);
-  g.connect(ctx.destination);
-  const table = {
-    cast: { type: 'triangle', f0: 420, f1: 700, d: 0.16, vol: 0.07 },
-    hit: { type: 'square', f0: 220, f1: 90, d: 0.1, vol: 0.05 },
-    coin: { type: 'sine', f0: 880, f1: 1320, d: 0.12, vol: 0.05 },
-    level: { type: 'sine', f0: 520, f1: 1040, d: 0.45, vol: 0.08 },
-    hurt: { type: 'sawtooth', f0: 180, f1: 70, d: 0.2, vol: 0.06 },
-    ui: { type: 'sine', f0: 660, f1: 880, d: 0.08, vol: 0.04 },
-    dash: { type: 'triangle', f0: 300, f1: 90, d: 0.18, vol: 0.05 },
-  };
-  const t = table[kind] || table.ui;
-  o.type = t.type;
-  o.frequency.setValueAtTime(t.f0, now);
-  o.frequency.exponentialRampToValueAtTime(Math.max(40, t.f1), now + t.d);
-  g.gain.setValueAtTime(t.vol, now);
-  g.gain.exponentialRampToValueAtTime(0.0001, now + t.d);
-  o.start(now);
-  o.stop(now + t.d + 0.02);
+  const t = SFX_TABLE[kind] || SFX_TABLE.ui;
+  try {
+    for (const [type, f0, f1, vol] of t.tones) {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = type;
+      o.frequency.setValueAtTime(f0, now);
+      o.frequency.exponentialRampToValueAtTime(Math.max(40, f1), now + t.d);
+      g.gain.setValueAtTime(vol, now);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + t.d);
+      o.connect(g);
+      g.connect(ctx.destination);
+      o.start(now);
+      o.stop(now + t.d + 0.02);
+    }
+    if (t.noise) {
+      const len = Math.floor(ctx.sampleRate * t.d);
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(t.noise, now);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + t.d);
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(1200, now);
+      src.connect(filter);
+      filter.connect(g);
+      g.connect(ctx.destination);
+      src.start(now);
+    }
+  } catch (e) { /* 소리를 못 내도 게임은 계속된다 */ }
 }
 
 // ───────── 렌더 루프 ─────────
@@ -287,8 +328,12 @@ function resize() {
 }
 
 function frame(now) {
-  const dt = Math.min(0.05, Math.max(0.0001, (now - lastFrame) / 1000));
+  // 프레임이 느린 기기(소프트웨어 렌더·저사양 폰)에서도 게임 시간이 실제 시간과 어긋나지 않게,
+  // 긴 프레임은 잘게 나눠 여러 번 시뮬레이션한다. (예전에는 dt를 0.05로 자르느라
+  // 20fps 기기에서 점프·이동이 절반 속도로 느려졌다)
+  const raw = Math.max(0.0001, (now - lastFrame) / 1000);
   lastFrame = now;
+  const dt = Math.min(0.16, raw);
   if (stage && stage.obj && renderer) {
     const obj = stage.obj;
     try {
@@ -299,7 +344,9 @@ function frame(now) {
       } else if (stage.type === 'preview') {
         obj.update(dt);
       } else if (stage.type === 'world') {
-        updateGame(dt);
+        const steps = Math.max(1, Math.min(5, Math.ceil(dt / 0.034)));
+        const sub = dt / steps;
+        for (let i = 0; i < steps; i++) updateGame(sub);
       }
     } catch (err) {
       console.error(err);
@@ -522,6 +569,7 @@ function renderDraw() {
     $('#d-open').addEventListener('click', beginRoll);
   } else if (Draw.step === 1) {
     const g = D.GRADES[Draw.grade];
+    const five = !!g.nullifyOnly;
     body.innerHTML = `
       <div class="reveal">
         <div class="grade-big" style="color:${g.color};text-shadow:0 0 30px ${g.glow}">${g.label}</div>
@@ -530,18 +578,21 @@ function renderDraw() {
           <span class="stat-pill">최대 마나 <b>${g.mana}</b></span>
           <span class="stat-pill">마법 위력 <b>×${g.power}</b></span>
         </div>
+        ${five ? '<div class="nullify-note">다섯 번째 잎이 돋았다 — 이 책은 속성을 갖지 않고 <b>무효화(안티 매직)</b>만을 담는다.</div>' : ''}
       </div>
-      <button class="btn btn-primary" id="d-attr" style="margin-top:14px">속성 뽑기</button>
-      <p class="fine">등급은 출발선이다. 세잎도 마법제에 닿을 수 있다.</p>`;
+      <button class="btn btn-primary ${five ? 'btn-nullify' : ''}" id="d-attr" style="margin-top:14px">${five ? '무효화 깨우기' : '속성 뽑기'}</button>
+      <p class="fine">세잎 84% · 네잎 14% · 다섯잎 2%. 등급은 출발선이다 — 세잎도 마법제에 닿을 수 있다.</p>`;
     $('#d-attr').addEventListener('click', rollAttribute);
   } else if (Draw.step === 2) {
-    const a = D.ATTRIBUTES[Draw.attr];
+    const a = D.attrOf(Draw.attr);
+    const rarity = D.rarityLabel(a.id);
     body.innerHTML = `
       <div class="attr-spin">
-        <div class="hanja-wheel landed" style="color:${a.color};border-color:${a.color}">${a.hanja}</div>
+        <div class="hanja-wheel landed" style="color:${a.color};border-color:${a.color};box-shadow:0 0 40px ${hexA(a.glow || a.color, .5)}">${a.hanja}</div>
         <div class="grade-big" style="font-size:26px;margin-top:10px;color:${a.color}">${a.name}</div>
-        <div class="grade-hint">${a.line !== a.id ? D.ATTRIBUTES[a.line].name + ' 계통' : '사원소'} · 상성은 모태 원소를 따른다</div>
+        <div class="attr-tags"><span class="rarity ${a.upper ? 'upper' : ''} ${a.nullify ? 'null' : ''}">${rarity}</span><span class="attr-line">${D.lineLabel(a.id)}</span></div>
       </div>
+      ${a.nullify ? `<div class="nullify-note">무효화는 데미지 대신 상대의 마법을 끊는 마법이다. 이 슬라이스에서는 검붉은 반마법 참격으로 적을 벤다.</div>` : ''}
       <div class="skill-preview">
         ${a.skills.map((s, i) => `
           <div class="skill-row">
@@ -549,7 +600,7 @@ function renderDraw() {
             <span class="skill-txt"><b>${s.name}</b><span class="temp">임시 이름</span><br>${s.desc}</span>
           </div>`).join('')}
       </div>
-      <button class="btn btn-primary" id="d-name" style="margin-top:14px">이름 짓기</button>`;
+      <button class="btn btn-primary ${a.nullify ? 'btn-nullify' : ''}" id="d-name" style="margin-top:14px">이름 짓기</button>`;
     $('#d-name').addEventListener('click', () => { Draw.step = 3; sfx('ui'); renderDraw(); });
   } else if (Draw.step === 3) {
     body.innerHTML = `
@@ -583,12 +634,13 @@ function renderDraw() {
     renderAvatarStep(body);
   } else if (Draw.step === 5) {
     const g = D.GRADES[Draw.grade];
-    const a = D.ATTRIBUTES[Draw.attr];
+    const a = D.attrOf(Draw.attr);
     body.innerHTML = `
       <p class="step-note">원로 사서가 고개를 끄덕인다. 이제 되돌릴 수 없다.</p>
       <div class="final-list">
         <div class="final-row"><span>등급</span><b style="color:${g.color}">${g.label}</b></div>
         <div class="final-row"><span>속성</span><b style="color:${a.color}">${a.hanja} ${a.name}</b></div>
+        <div class="final-row"><span>분류</span><b>${D.rarityLabel(a.id)}</b></div>
         <div class="final-row"><span>이름</span><b>${escapeHtml(Draw.name)}</b></div>
         <div class="final-row"><span>체형</span><b>${D.BODY_TYPES[Draw.avatar.body].name}</b></div>
       </div>
@@ -618,9 +670,9 @@ async function beginRoll() {
       if (!res.ok) throw new Error(res.error || '뽑기에 실패했습니다.');
       grade = res.grade; attr = res.attr;
     } else {
-      const r = Math.random();
-      grade = r < 0.75 ? 'seip' : r < 0.98 ? 'neip' : 'jaseonnim';
-      attr = D.ATTR_POOL[Math.floor(Math.random() * D.ATTR_POOL.length)];
+      const rolled = D.rollBook();
+      grade = rolled.grade;
+      attr = rolled.attr;
     }
     Draw.grade = grade;
     Draw.attr = attr;
@@ -643,31 +695,32 @@ async function beginRoll() {
 async function rollAttribute() {
   if (Draw.busy) return;
   Draw.busy = true;
-  sfx('cast');
-  const a = D.ATTRIBUTES[Draw.attr];
+  const a = D.attrOf(Draw.attr);
+  sfx(a.nullify ? 'nullify' : 'cast');
   const body = $('#draw-body');
+  if (a.nullify) $('#scr-draw').classList.add('nullify-mode');
   body.innerHTML = `
     <div class="attr-spin">
       <div class="hanja-wheel rolling" id="wheel">${a.hanja}</div>
-      <div class="grade-hint" style="margin-top:10px">사원소 · 파생 17종에서 뽑는다</div>
+      <div class="grade-hint" style="margin-top:10px">${a.nullify ? '다섯잎 — 무효화가 깨어난다' : '사원소 · 파생 · 특수 · 상위 34종에서 뽑는다'}</div>
     </div>`;
   const wheel = $('#wheel');
   const pool = D.ATTR_POOL;
-  const started = performance.now();
   const spin = setInterval(() => {
-    const pick = D.ATTRIBUTES[pool[Math.floor(Math.random() * pool.length)]];
+    const pick = D.attrOf(pool[Math.floor(Math.random() * pool.length)]);
     wheel.textContent = pick.hanja;
     wheel.style.color = pick.color;
     wheel.style.borderColor = pick.color;
-  }, 70);
-  await sleep(1750);
+  }, a.nullify ? 44 : 70);
+  await sleep(a.nullify ? 2200 : 1750);
   clearInterval(spin);
   wheel.classList.remove('rolling');
   wheel.classList.add('landed');
   wheel.textContent = a.hanja;
   wheel.style.color = a.color;
   wheel.style.borderColor = a.color;
-  sfx('level');
+  wheel.style.boxShadow = `0 0 46px ${hexA(a.glow || a.color, .6)}`;
+  sfx(a.nullify ? 'nullify' : 'level');
   $('#book-glow').style.background = `radial-gradient(circle, ${hexA(a.color, .55)}, rgba(0,0,0,0) 68%)`;
   await sleep(420);
   Draw.step = 2;
@@ -853,8 +906,8 @@ function enterWorld(char) {
   updateStaticHud();
   updateHud(true);
   R.zone = 'village';
-  showToast(`${P.name} — ${D.GRADES[P.grade].label} · ${D.ATTRIBUTES[P.attr].hanja} ${D.ATTRIBUTES[P.attr].name}`, false, 2600);
-  setTimeout(() => showToast('WASD 이동 · Space 점프 · Shift 시프트락 · 1·2 스킬 · Q 대시', false, 3200), 2700);
+  showToast(`${P.name} — ${D.GRADES[P.grade].label} · ${D.attrOf(P.attr).hanja} ${D.attrOf(P.attr).name}`, false, 2600);
+  setTimeout(() => showToast('WASD 이동 · Space 점프 · Shift 시프트락 · 클릭/공격 · 1·2 스킬 · Q 대시', false, 2800), 2700);
   if (P.guest) setTimeout(() => showToast('비회원 체험 — 이 화면을 닫으면 진행이 저장되지 않습니다', false, 3600), 6100);
   lastFrame = performance.now();
   Net.tick({ seq: 0, pos: { x: R.pos.x, z: R.pos.z }, yaw: R.yaw, hp: R.hp, mp: R.mp, kills: [] }).catch(() => {});
@@ -868,12 +921,27 @@ const MOVE_KEYS = { KeyW: 'w', KeyA: 'a', KeyS: 's', KeyD: 'd', ArrowUp: 'w', Ar
 const JUMP_VEL = 9.2;
 const GRAVITY = 26;
 
-function tryJump() {
+function tryJump(isTap = false) {
   if (!R.running || R.dead) return;
-  if (R.posY > 0.001 || R.velY > 0) return; // 공중에서는 다시 뛰지 않는다 (착지하면 누르고 있는 동안 또 뛴다)
-  R.velY = JUMP_VEL;
-  R.posY = 0.0001;
-  sfx('jump');
+  R.jumpTries = (R.jumpTries || 0) + 1;
+  const grounded = R.posY <= 0.001 && R.velY <= 0;
+  if (grounded) {
+    R.velY = JUMP_VEL;
+    R.posY = 0.0001;
+    R.jumpsLeft = 1;   // 공중에서 한 번 더 (더블 점프)
+    R.jumpCooldown = 0;
+    sfx('jump');
+    if (R.world && R.world.burst) R.world.burst(new THREE.Vector3(R.pos.x, 0.12, R.pos.z), '#e8f4d8', 5, 1.6);
+    return;
+  }
+  // 누르고 있는 것만으로는 공중 점프가 나가지 않는다 — 새로 톡 누를 때만
+  if (isTap && R.jumpsLeft > 0) {
+    R.jumpsLeft -= 1;
+    R.velY = JUMP_VEL * 0.92;
+    R.posY = Math.max(R.posY, 0.02);
+    sfx('jump');
+    if (R.world && R.world.burst) R.world.burst(new THREE.Vector3(R.pos.x, R.posY + 0.2, R.pos.z), '#ffffff', 8, 2.4);
+  }
 }
 
 // ───────── 시프트락 (로블록스 Shift Lock) ─────────
@@ -928,8 +996,10 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'Digit2') { useSkill(2); e.preventDefault(); }
   if (e.code === 'KeyK') { toggleStats(); e.preventDefault(); }
   if (e.code === 'Escape') { toggleMenu(); e.preventDefault(); }
-  // Space = 점프 (누르고 있으면 착지 즉시 다시 뛴다). 기본 공격은 마우스 클릭/탭이다.
-  if (e.code === 'Space') { R.jumpHeld = true; tryJump(); e.preventDefault(); return; }
+  // Space = 점프 (톡 누르면 공중에서 한 번 더, 누르고 있으면 착지 즉시 다시 뛴다).
+  // 기본 공격은 마우스 클릭/공격 버튼이다.
+  if (e.code === 'Space') { R.jumpHeld = true; tryJump(true); e.preventDefault(); return; }
+  if (e.code === 'KeyF') { R.attackHeld = true; basicAttack(); e.preventDefault(); return; }
   // Shift(좌·우) = 시프트락 토글 — 로블록스 기본 조작과 같다
   if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
     if (!e.repeat) toggleShiftLock();
@@ -940,11 +1010,13 @@ window.addEventListener('keyup', (e) => {
   const k = MOVE_KEYS[e.code];
   if (k) R.keys[k] = false;
   if (e.code === 'Space') R.jumpHeld = false;
+  if (e.code === 'KeyF') R.attackHeld = false;
 });
 // 창을 잃으면 눌린 키를 모두 뗀 것으로 본다 — Space가 붙어 있으면 계속 점프하게 된다
 window.addEventListener('blur', () => {
   for (const k of Object.keys(R.keys)) R.keys[k] = false;
   R.jumpHeld = false;
+  R.attackHeld = false;
 });
 
 // 마우스/터치 카메라 — 한 손가락은 시점 회전, 두 손가락은 핀치 줌 (멀티터치 허용)
@@ -996,7 +1068,7 @@ function camPointerEnd(e) {
   if (drag && e.pointerId === drag.id) {
     const wasTap = drag.moved < 8 && performance.now() - drag.time < 320;
     drag = null;
-    if (wasTap && e.pointerType === 'mouse') basicAttack();
+    if (wasTap) basicAttack();
   }
   // 핀치가 끝나고 손가락이 하나 남으면, 그 손가락으로 시점을 이어 돌린다 (각도가 튀지 않게)
   if (!drag && camPointers.size === 1) {
@@ -1017,47 +1089,59 @@ canvas.addEventListener('wheel', (e) => {
 const joyEl = $('#joystick');
 const knob = $('#joy-knob');
 const moveZone = $('#move-zone');
-const JOY_RADIUS = 52;   // 손가락이 중심에서 움직일 수 있는 반경(px) = 최대 속도
-const JOY_DEAD = 0.14;   // 중앙 데드존 — 손떨림으로 서지 않게
+const JOY_RADIUS = 66;   // 손가락이 중심에서 움직일 수 있는 반경(px) = 최대 속도
+const JOY_DEAD = 0.10;   // 중앙 데드존 — 손떨림으로 서지 않게 (작게 잡아 반응을 살린다)
 let joyId = null;
 let joyCx = 0, joyCy = 0;
+
 function joyStart(e) {
   if (joyId !== null || e.pointerType === 'mouse') return;
   joyId = e.pointerId;
   joyCx = e.clientX;
   joyCy = e.clientY;
-  const size = joyEl.offsetWidth || 118;
+  const size = joyEl.offsetWidth || 150;
   joyEl.style.left = (joyCx - size / 2) + 'px';
   joyEl.style.top = (joyCy - size / 2) + 'px';
   joyEl.style.bottom = 'auto';
   joyEl.classList.add('active');
+  joyEl.classList.remove('pushed');
   R.joy.active = false;
-  R.joy.x = 0; R.joy.y = 0;
+  R.joy.x = 0;
+  R.joy.y = 0;
+  R.joy.mag = 0;
   knob.style.transform = 'translate(0,0)';
   try { moveZone.setPointerCapture?.(e.pointerId); } catch (err) { /* 이미 끝난 포인터 */ }
   e.preventDefault();
 }
 function joyMove(e) {
   if (e.pointerId !== joyId) return;
-  let dx = (e.clientX - joyCx) / JOY_RADIUS;
-  let dy = (e.clientY - joyCy) / JOY_RADIUS;
+  const dx = (e.clientX - joyCx) / JOY_RADIUS;
+  const dy = (e.clientY - joyCy) / JOY_RADIUS;
   const len = Math.hypot(dx, dy);
-  if (len > 1) { dx /= len; dy /= len; }
-  const mag = Math.min(1, len);
-  if (mag < JOY_DEAD) { dx = 0; dy = 0; }
-  R.joy.active = mag >= JOY_DEAD;
-  R.joy.x = dx;
-  R.joy.y = dy;
-  knob.style.transform = `translate(${dx * 34}px, ${dy * 34}px)`;
+  const nx = len > 0.0001 ? dx / len : 0;
+  const ny = len > 0.0001 ? dy / len : 0;
+  // 데드존을 뺀 나머지를 0~1로 펼친다 — 손가락을 조금만 움직여도 바로 걷기 시작한다.
+  let mag = Math.min(1, len);
+  if (mag < JOY_DEAD) mag = 0;
+  else mag = Math.pow((mag - JOY_DEAD) / (1 - JOY_DEAD), 1.12);
+  R.joy.active = mag > 0.001;
+  R.joy.x = nx * mag;
+  R.joy.y = ny * mag;
+  R.joy.mag = mag;
+  knob.style.transform = `translate(${nx * Math.min(len, 1) * 40}px, ${ny * Math.min(len, 1) * 40}px)`;
+  joyEl.classList.toggle('pushed', mag > 0.72);
   e.preventDefault();
 }
 function joyEnd(e) {
   if (e.pointerId !== joyId) return;
   joyId = null;
   R.joy.active = false;
-  R.joy.x = 0; R.joy.y = 0;
+  R.joy.x = 0;
+  R.joy.y = 0;
+  R.joy.mag = 0;
   knob.style.transform = 'translate(0,0)';
   joyEl.classList.remove('active');
+  joyEl.classList.remove('pushed');
   joyEl.style.left = '';
   joyEl.style.top = '';
   joyEl.style.bottom = '';
@@ -1066,6 +1150,10 @@ moveZone.addEventListener('pointerdown', joyStart);
 moveZone.addEventListener('pointermove', joyMove);
 moveZone.addEventListener('pointerup', joyEnd);
 moveZone.addEventListener('pointercancel', joyEnd);
+// 손가락이 조이스틱 영역 바깥으로 나가도 놓치지 않는다
+window.addEventListener('pointermove', (e) => { if (e.pointerId === joyId) joyMove(e); }, { passive: false });
+window.addEventListener('pointerup', (e) => { if (e.pointerId === joyId) joyEnd(e); });
+window.addEventListener('pointercancel', (e) => { if (e.pointerId === joyId) joyEnd(e); });
 
 if ('ontouchstart' in window || navigator.maxTouchPoints > 0) document.body.classList.add('touch');
 
@@ -1076,14 +1164,14 @@ $('#slot-1').addEventListener('click', () => useSkill(1));
 $('#slot-2').addEventListener('click', () => useSkill(2));
 $('#slot-q').addEventListener('click', dash);
 
-// 점프 버튼 — 누르고 있으면 착지 즉시 다시 뛴다(Space와 같은 동작)
+// 점프 버튼 — 톡 누르면 공중에서 한 번 더(더블 점프), 누르고 있으면 착지 즉시 다시 뛴다
 const jumpBtn = $('#btn-jump');
 if (jumpBtn) {
   const jumpDown = (e) => {
     e.preventDefault();
     R.jumpHeld = true;
     jumpBtn.classList.add('on');
-    tryJump();
+    tryJump(true);
   };
   const jumpUp = () => {
     R.jumpHeld = false;
@@ -1096,6 +1184,26 @@ if (jumpBtn) {
   jumpBtn.addEventListener('contextmenu', (e) => e.preventDefault());
 }
 
+// 공격 버튼 — 오른손 엄지 자리. 누르고 있으면 쿨다운마다 계속 나간다
+const atkBtn = $('#btn-attack');
+if (atkBtn) {
+  const atkDown = (e) => {
+    e.preventDefault();
+    R.attackHeld = true;
+    atkBtn.classList.add('on');
+    basicAttack();
+  };
+  const atkUp = () => {
+    R.attackHeld = false;
+    atkBtn.classList.remove('on');
+  };
+  atkBtn.addEventListener('pointerdown', atkDown);
+  atkBtn.addEventListener('pointerup', atkUp);
+  atkBtn.addEventListener('pointercancel', atkUp);
+  atkBtn.addEventListener('pointerleave', atkUp);
+  atkBtn.addEventListener('contextmenu', (e) => e.preventDefault());
+}
+
 // 시프트락 토글 버튼 (모바일·PC 공용)
 const shiftBtn = $('#btn-shiftlock');
 if (shiftBtn) {
@@ -1106,19 +1214,91 @@ if (shiftBtn) {
 // ───────── 게임 루프 ─────────
 const clock = new THREE.Clock();
 
+function resolveCollisions(pos) {
+  const world = R.world;
+  const R_PAD = 0.34;
+  for (const ob of world.obstacles) {
+    if (ob.hw) {
+      // 돌려 놓은 네모 건물: 로컬 좌표로 바꿔 가장 얇게 겹친 축으로 밀어낸다.
+      // 이렇게 하면 벽에 부딪혀도 미끄러져서(false) 앞으로 나아가던 방향이 살아 있다.
+      const c = Math.cos(ob.rot || 0);
+      const s = Math.sin(ob.rot || 0);
+      const dx = pos.x - ob.x;
+      const dz = pos.z - ob.z;
+      const lx = dx * c + dz * s;
+      const lz = -dx * s + dz * c;
+      const ex = ob.hw + R_PAD;
+      const ez = ob.hd + R_PAD;
+      if (Math.abs(lx) < ex && Math.abs(lz) < ez) {
+        const ox = ex - Math.abs(lx);
+        const oz = ez - Math.abs(lz);
+        let nlx = lx;
+        let nlz = lz;
+        if (ox < oz) nlx = (lx < 0 ? -1 : 1) * ex;
+        else nlz = (lz < 0 ? -1 : 1) * ez;
+        pos.x = ob.x + (nlx * c - nlz * s);
+        pos.z = ob.z + (nlx * s + nlz * c);
+      }
+    } else {
+      const dx = pos.x - ob.x;
+      const dz = pos.z - ob.z;
+      const d = Math.hypot(dx, dz);
+      const rr = ob.r + R_PAD * 0.5;
+      if (d < rr && d > 0.0001) {
+        pos.x = ob.x + (dx / d) * rr;
+        pos.z = ob.z + (dz / d) * rr;
+      }
+    }
+  }
+}
+
+// 가까운 적 자동 조준 — 시점 정면 콘 안에서 각도·거리·등급으로 고른다
+function pickTarget(maxDist = 19, coneDot = 0.28) {
+  const world = R.world;
+  if (!world || !world.slimes) return null;
+  const fx = Math.sin(R.yaw);
+  const fz = Math.cos(R.yaw);
+  let best = null;
+  let bestScore = -Infinity;
+  for (const s of world.slimes) {
+    if (!s.alive) continue;
+    const dx = s.group.position.x - R.pos.x;
+    const dz = s.group.position.z - R.pos.z;
+    const d = Math.hypot(dx, dz) || 0.001;
+    if (d > maxDist) continue;
+    const dot = (dx * fx + dz * fz) / d;
+    if (dot < coneDot) continue;
+    const bonus = s.variant === 'king' ? 0.4 : s.variant === 'elite' ? 0.22 : 0;
+    const score = dot * 2.4 - d * 0.055 + bonus;
+    if (score > bestScore) { bestScore = score; best = s; }
+  }
+  return best;
+}
+
 function updateGame(dt) {
   const world = R.world;
   if (!world) return;
 
   // 쿨다운
   for (const k of Object.keys(R.cds)) R.cds[k] = Math.max(0, R.cds[k] - dt);
+  if (R.castPose > 0) R.castPose = Math.max(0, R.castPose - dt * 3.6);
+  if (R.atkPose > 0) R.atkPose = Math.max(0, R.atkPose - dt * 7);
+  if (R.iframe > 0) R.iframe = Math.max(0, R.iframe - dt);
+  if (R.attackHeld && !R.dead) basicAttack();
 
-  // ── 점프 ── 로블록스처럼 Space/점프 버튼을 누르고 있으면 착지하는 순간 다시 뛴다
-  if (R.jumpHeld && !R.dead && R.posY <= 0.001 && R.velY <= 0) tryJump();
+  // ── 점프 ── 누르고 있으면 착지하는 순간 다시 뛰고, 공중에서 톡 누르면 더블 점프
+  if (R.jumpCooldown > 0) R.jumpCooldown = Math.max(0, R.jumpCooldown - dt);
+  if (R.jumpHeld && !R.dead && R.posY <= 0.001 && R.velY <= 0 && R.jumpCooldown <= 0) tryJump(false);
   if (R.posY > 0.001 || R.velY > 0) {
     R.velY -= GRAVITY * dt;
     R.posY += R.velY * dt;
-    if (R.posY <= 0) { R.posY = 0; R.velY = 0; }
+    if (R.posY <= 0) {
+      if (R.velY < -4) { sfx('land'); if (world.burst) world.burst(new THREE.Vector3(R.pos.x, 0.12, R.pos.z), '#e0f0d0', 6, 2.0); }
+      R.posY = 0;
+      R.velY = 0;
+      R.jumpsLeft = 1;
+      R.jumpCooldown = 0.12;
+    }
   }
 
   // 이동 입력
@@ -1149,32 +1329,37 @@ function updateGame(dt) {
     R.facing = R.yaw;
   } else {
     // 캐릭터는 목표 방향으로 최단 각도 보간으로 돈다 (즉시 스냅하지 않음)
-    R.facing = angleLerp(R.facing, R.turn, 1 - Math.exp(-14 * dt));
+    R.facing = angleLerp(R.facing, R.turn, 1 - Math.exp(-16 * dt));
   }
 
-  const speed = 5.4 * (P.derived ? P.derived.moveMul : 1);
+  const speed = 5.6 * (P.derived ? P.derived.moveMul : 1);
   if (R.dashTime > 0) {
     R.dashTime -= dt;
-    R.pos.addScaledVector(R.dashDir, 16 * dt);
+    R.pos.addScaledVector(R.dashDir, 17 * dt);
+    // 잔상
+    if (world.burst && Math.random() < 0.6) world.burst(new THREE.Vector3(R.pos.x, 0.6 + R.posY, R.pos.z), '#dff4ff', 2, 0.8);
   } else if (moving) {
     R.pos.addScaledVector(dir, speed * mag * dt);
   }
 
-  // 경계와 건물 충돌
+  // 경계와 건물·나무 충돌 (미끄러지는 충돌)
   R.pos.x = clamp(R.pos.x, -50, 50);
   R.pos.z = clamp(R.pos.z, -50, 50);
-  for (const ob of world.obstacles) {
-    const dx = R.pos.x - ob.x;
-    const dz = R.pos.z - ob.z;
-    const d = Math.hypot(dx, dz);
-    if (d < ob.r && d > 0.001) {
-      R.pos.x = ob.x + (dx / d) * ob.r;
-      R.pos.z = ob.z + (dz / d) * ob.r;
-    }
-  }
+  resolveCollisions(R.pos);
+
+  // 시점도 부드럽게 따라간다 (드래그가 뚝뚝 끊기지 않게)
+  const camK = 1 - Math.exp(-20 * dt);
+  R.camYaw = angleLerp(R.camYaw, R.yaw, camK);
+  R.camPitch += (R.pitch - R.camPitch) * camK;
 
   if (!R.dead) {
-    world.setPlayerPosition(R.pos.x, R.pos.z, R.facing, moving || R.dashTime > 0, R.posY);
+    world.setPlayerPosition(R.pos.x, R.pos.z, R.facing, moving || R.dashTime > 0, R.posY, {
+      speed: R.dashTime > 0 ? 1.25 : mag,
+      vy: R.velY,
+      dash: R.dashTime > 0,
+      cast: R.castPose,
+      attack: R.atkPose,
+    });
     world.alive = true;
   }
 
@@ -1183,7 +1368,12 @@ function updateGame(dt) {
   R.hp = Math.min(P.derived.maxHp, R.hp + 1.4 * dt);
 
   world.update(dt);
-  world.updateCamera(world.camera, R.yaw, R.pitch, R.dist, R.shiftLock);
+  world.updateCamera(world.camera, R.camYaw, R.camPitch, R.dist, R.shiftLock, dt);
+
+  // 자동 조준 대상 (십자선 표시에 쓴다)
+  R.target = pickTarget();
+  const crosshair = $('#crosshair');
+  if (crosshair) crosshair.classList.toggle('locked', !!R.target);
 
   // 서버 tick
   if (P.loggedIn && !P.guest) {
@@ -1248,56 +1438,51 @@ function useSkill(n) {
     flashMana();
     return;
   }
-  const a = D.ATTRIBUTES[P.attr];
+  const a = D.attrOf(P.attr);
   const base = n === 1 ? 15 : 28;
   const dmg = base * P.derived.magMul * P.derived.power;
   R.mp -= cost;
+  R.castPose = 0.9;
 
   const origin = new THREE.Vector3(R.pos.x, 1.15, R.pos.z);
   if (n === 1) {
     const dir = aimDirection();
     origin.addScaledVector(dir, 0.55);
-    R.world.castBolt(origin, dir, P.attr, dmg, 26, 0.26);
+    R.world.castBolt(origin, dir, P.attr, dmg, 27, 0.28);
     R.cds.s1 = 1.0 * P.derived.cdMul;
   } else {
-    R.world.castNova(new THREE.Vector3(R.pos.x, 0, R.pos.z), P.attr, dmg, 5.2);
+    R.world.castNova(new THREE.Vector3(R.pos.x, 0, R.pos.z), P.attr, dmg, 5.4);
     R.cds.s2 = 3.2 * P.derived.cdMul;
   }
   R.world.playCast(n);
-  sfx('cast');
+  sfx(a.nullify ? 'nullify' : 'cast');
+  if (R.world.addShake) R.world.addShake(n === 2 ? 0.4 : 0.12);
   updateSkillBar();
 }
 
 function basicAttack() {
   if (!R.running || R.dead) return;
   if (R.cds.basic > 0) return;
-  R.cds.basic = 0.42;
-  const dmg = 7 * P.derived.atkMul * P.derived.power;
+  R.cds.basic = 0.4;
+  R.atkPose = 0.55;
+  const dmg = 7.5 * P.derived.atkMul * P.derived.power;
   const dir = aimDirection();
   const origin = new THREE.Vector3(R.pos.x, 1.15, R.pos.z).addScaledVector(dir, 0.5);
-  R.world.castBolt(origin, dir, P.attr, dmg, 30, 0.18, '#ffe6b0');
-  sfx('hit');
+  R.world.castBolt(origin, dir, P.attr, dmg, 31, 0.19, '#ffe6b0');
+  sfx('attack');
 }
 
+// 시점 정면의 가까운 적에게 자연스럽게 조준한다 (모바일·PC 공통).
+// 적이 없으면 카메라 정면 그대로.
 function aimDirection() {
-  // 시야 안의 가까운 슬라임 쪽으로 살짝 보정 (모바일 조준 보조)
   const fwd = new THREE.Vector3(Math.sin(R.yaw), 0, Math.cos(R.yaw)).normalize();
-  const origin = new THREE.Vector3(R.pos.x, 0, R.pos.z);
-  let best = null;
-  let bestScore = -1;
-  for (const s of R.world.slimes) {
-    if (!s.alive) continue;
-    const to = new THREE.Vector3().subVectors(s.group.position, origin);
-    const dist = to.length();
-    if (dist > 16) continue;
-    to.y = 0;
-    to.normalize();
-    const dot = to.dot(fwd);
-    if (dot < 0.72) continue;
-    const score = dot - dist * 0.012;
-    if (score > bestScore) { bestScore = score; best = to; }
-  }
-  return best || fwd;
+  const target = R.target || pickTarget(19, 0.2);
+  if (!target) return fwd;
+  const dx = target.group.position.x - R.pos.x;
+  const dz = target.group.position.z - R.pos.z;
+  const dir = new THREE.Vector3(dx, 0, dz);
+  if (dir.lengthSq() < 0.0001) return fwd;
+  return dir.normalize();
 }
 
 function dash() {
@@ -1305,6 +1490,7 @@ function dash() {
   if (R.cds.q > 0) return;
   R.cds.q = 4.0 * P.derived.cdMul;
   R.dashTime = 0.2;
+  R.iframe = 0.26;   // 대시 중에는 잠깐 맞지 않는다
   let ix = 0, iz = 0;
   if (R.keys.w) iz += 1;
   if (R.keys.s) iz -= 1;
@@ -1321,16 +1507,20 @@ function dash() {
   const ring = R.world.castRing;
   ring.material.opacity = 1;
   ring.scale.setScalar(0.5);
+  if (R.world.addShake) R.world.addShake(0.1);
 }
 
 function onSlimeDie(slime) {
   R.kills.push({ level: slime.level });
-  const xpGain = 20 * slime.level;
-  const coinGain = 6 + slime.level * 6;
+  const bonus = slime.variant === 'king' ? 3 : slime.variant === 'elite' ? 1.6 : 1;
+  const xpGain = Math.round(20 * slime.level * bonus);
+  const coinGain = Math.round((6 + slime.level * 6) * bonus);
   P.xp += xpGain;
   P.coins += coinGain;
-  sfx('coin');
-  showDamage(slime.group.position.clone().setY(0.9), '+' + coinGain, 1, true);
+  sfx('kill');
+  showDamage(slime.group.position.clone().setY(1.1), '+' + coinGain, 1, true);
+  if (slime.variant === 'king') showToast('슬라임 왕을 쓰러뜨렸다!', true, 2000);
+  else if (slime.variant === 'elite') showToast('엘리트 슬라임 처치', false, 1200);
   let leveled = false;
   while (P.xp >= D.xpToNext(P.level) && P.level < 100) {
     P.xp -= D.xpToNext(P.level);
@@ -1347,18 +1537,23 @@ function onSlimeDie(slime) {
     const badge = $('#sp-badge');
     badge.hidden = false;
     badge.textContent = P.sp;
+    if (R.world) {
+      if (R.world.burst) R.world.burst(new THREE.Vector3(R.pos.x, 1.2, R.pos.z), '#ffe9a8', 24, 4.2);
+      if (R.world.addShake) R.world.addShake(0.25);
+    }
   }
   updateStaticHud();
   updateSkillBar();
 }
 
 function hurtPlayer(dmg) {
-  if (R.dead) return;
+  if (R.dead || R.iframe > 0) return;
   R.hp = Math.max(0, R.hp - dmg);
   sfx('hurt');
+  if (R.world && R.world.addShake) R.world.addShake(0.3);
   const el = document.createElement('div');
   el.className = 'dmg hurt';
-  el.textContent = '-' + dmg;
+  el.textContent = '-' + Math.round(dmg);
   el.style.left = '50%';
   el.style.top = '56%';
   $('#dmg-layer').appendChild(el);
@@ -1434,16 +1629,32 @@ function updateSkillBar() {
   const now = performance.now();
   if (now - lastSkillDraw < 60) return;
   lastSkillDraw = now;
-  const a = D.ATTRIBUTES[P.attr];
+  const a = D.attrOf(P.attr);
   $('#s1-hanja').textContent = a.hanja;
   $('#s1-hanja').style.color = a.color;
   $('#s2-hanja').textContent = a.hanja;
   $('#s2-hanja').style.color = a.color;
   $('#s1-name').textContent = a.skills[0].name;
   $('#s2-name').textContent = a.skills[1].name;
-  setCd($('#s1-cd'), R.cds.s1, 1.0 * (P.derived ? P.derived.cdMul : 1));
-  setCd($('#s2-cd'), R.cds.s2, 3.2 * (P.derived ? P.derived.cdMul : 1));
-  setCd($('#q-cd'), R.cds.q, 4.0 * (P.derived ? P.derived.cdMul : 1));
+  const cdMul = P.derived ? P.derived.cdMul : 1;
+  setCd($('#s1-cd'), R.cds.s1, 1.0 * cdMul);
+  setCd($('#s2-cd'), R.cds.s2, 3.2 * cdMul);
+  setCd($('#q-cd'), R.cds.q, 4.0 * cdMul);
+  // 터치 버튼에도 같은 쿨다운을 시계방향으로 덮는다
+  setCdTouch($('#btn-skill1'), R.cds.s1, 1.0 * cdMul);
+  setCdTouch($('#btn-skill2'), R.cds.s2, 3.2 * cdMul);
+  setCdTouch($('#btn-dash'), R.cds.q, 4.0 * cdMul);
+}
+
+function setCdTouch(el, left, total) {
+  if (!el) return;
+  if (left <= 0.01) {
+    el.classList.remove('cd-on');
+    el.style.setProperty('--p', '0%');
+    return;
+  }
+  el.classList.add('cd-on');
+  el.style.setProperty('--p', Math.min(100, (left / total) * 100) + '%');
 }
 
 function setCd(el, left, total) {
@@ -1627,7 +1838,7 @@ function toggleMenu() {
   if (modal.classList.contains('show')) { modal.classList.remove('show'); return; }
   $('#menu-info').innerHTML = `
     <div>이름 <b>${escapeHtml(P.name)}</b> · Lv.<b>${P.level}</b></div>
-    <div>마도서 <b>${D.GRADES[P.grade].label}</b> · <b>${D.ATTRIBUTES[P.attr].hanja} ${D.ATTRIBUTES[P.attr].name}</b></div>
+    <div>마도서 <b>${D.GRADES[P.grade].label}</b> · <b>${D.attrOf(P.attr).hanja} ${D.attrOf(P.attr).name}</b></div>
     <div>코인 <b>${fmt(P.coins)}</b> · 스탯 포인트 <b>${P.sp}</b></div>
     <div>방 <b>${P.room}</b></div>
     <div style="margin-top:6px;color:${P.guest ? '#ffb3ae' : '#9fe0b0'}">${P.guest ? '비회원 체험 — 진행이 저장되지 않습니다' : '계정 저장 중 — 이 브라우저에 저장됩니다'}</div>`;
@@ -1676,7 +1887,17 @@ window.addEventListener('pagehide', () => {
 
 // ───────── 진단 · 테스트용 ─────────
 // 지금 상태를 읽어 볼 수 있게 열어만 둔다 (게임 로직은 이 객체를 쓰지 않는다).
-window.CG = { R, P, Draw, D, state: () => ({ posY: R.posY, velY: R.velY, yaw: R.yaw, pitch: R.pitch, facing: R.facing, turn: R.turn, shiftLock: R.shiftLock, x: R.pos.x, z: R.pos.z, running: R.running, compat: compatMode }) };
+window.CG = {
+  R, P, Draw, D,
+  state: () => ({
+    posY: R.posY, velY: R.velY, yaw: R.yaw, camYaw: R.camYaw, pitch: R.pitch, camPitch: R.camPitch,
+    facing: R.facing, turn: R.turn, shiftLock: R.shiftLock, x: R.pos.x, z: R.pos.z,
+    running: R.running, compat: compatMode, dashTime: R.dashTime, iframe: R.iframe,
+    castPose: R.castPose, atkPose: R.atkPose, jumpsLeft: R.jumpsLeft,
+    target: R.target ? { variant: R.target.variant, x: R.target.group.position.x, z: R.target.group.position.z } : null,
+    joyMag: R.joy.mag || 0, jumpTries: R.jumpTries || 0, jumpHeld: R.jumpHeld, hp: R.hp, mp: R.mp, level: P.level, attr: P.attr, grade: P.grade,
+  }),
+};
 
 // ───────── 부팅 ─────────
 // 인라인 부트스트랩이 준비 전에 받아 둔 탭을 넘겨받는다(없으면 그냥 지나간다).

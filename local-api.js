@@ -5,8 +5,8 @@
 //
 // 규칙의 출처는 app.py 하나다. 아래 상수와 계산식은 app.py와 값이 같아야 하며,
 // 어느 한쪽을 고치면 다른 쪽도 같이 고쳐야 한다.
-//   * 등급 확률 75 / 23 / 2 (GRADE_TABLE)
-//   * 속성 17종 같은 무게 뽑기 (ATTR_POOL)
+//   * 등급 확률 세잎 84 / 네잎 14 / 다섯잎 2 (GRADE_TABLE)
+//   * 속성 35종 가중치 뽑기 — 일반 10 · 특수 6 · 상위 2 (data.js ATTR_ROLL_TABLE)
 //   * 뽑기 결과는 30분 동안 고정 — 새로고침 리롤 방지 (pending.rolled_at)
 //   * 처치 경험치 20*몬스터레벨, 코인 6+6*레벨, 레벨업 곡선 xpToNext(level)
 //   * 스탯 포인트는 보유한 sp 안에서만 투자/회수
@@ -15,12 +15,14 @@
 // 저장 단위는 **브라우저 하나**다. 같은 사람이 다른 기기·다른 브라우저에서 열면
 // 다른 계정 저장소가 된다(서버 계정과 달리 기기 간 동기화가 없다).
 
-import { GRADES, ATTR_POOL, STATS, xpToNext } from './data.js';
+import { GRADES, ATTR_POOL, rollAttr as rollAttrWeighted, rollBook as rollBookWeighted, STATS, xpToNext } from './data.js';
 
 const DB_KEY = 'cg_local_db_v1';
 
-// 등급 가중치 75 / 23 / 2 (app.py GRADE_TABLE과 동일)
-const GRADE_TABLE = [['seip', 750], ['neip', 230], ['jaseonnim', 20]];
+// 등급 가중치 세잎 84 / 네잎 14 / 다섯잎 2 (app.py GRADE_TABLE과 동일)
+const GRADE_TABLE = [['seip', 840], ['neip', 140], ['daseotip', 20]];
+// 옛 이름(자선님)으로 저장된 진행을 다섯잎으로 옮긴다
+const GRADE_ALIASES = { jaseonnim: 'daseotip' };
 
 // 마나·마법 위력은 data.js의 등급표를 그대로 읽는다 (게임 수치의 단일 출처)
 const GRADE_MANA = Object.fromEntries(Object.values(GRADES).map((g) => [g.id, g.mana]));
@@ -51,6 +53,12 @@ function readDb() {
       if (!db[key] || typeof db[key] !== 'object') db[key] = {};
     }
     if (typeof db.seq !== 'number') db.seq = 1;
+    // 명칭 정정(자선님 → 다섯잎) 전에 저장된 진행도 이어서 쓸 수 있게
+    for (const group of [db.chars, db.pending]) {
+      for (const row of Object.values(group)) {
+        if (row && GRADE_ALIASES[row.grade]) row.grade = GRADE_ALIASES[row.grade];
+      }
+    }
     return db;
   } catch (e) {
     return emptyDb();
@@ -112,7 +120,12 @@ function rollGrade() {
 }
 
 function rollAttr() {
-  return ATTR_POOL[Math.floor(Math.random() * ATTR_POOL.length)];
+  return rollAttrWeighted();
+}
+
+function rollBook() {
+  // 다섯잎이면 속성 대신 무효화 전용
+  return rollBookWeighted();
 }
 
 function clampNumber(value, low, high, fallback) {
@@ -348,8 +361,9 @@ async function route(path, body, token) {
       if (pending && t - pending.rolledAt < REROLL_WINDOW) {
         return { ok: true, grade: pending.grade, attr: pending.attr, reused: true };
       }
-      const grade = rollGrade();
-      const attr = rollAttr();
+      const rolled = rollBook();
+      const grade = rolled.grade;
+      const attr = rolled.attr;
       db.pending[String(user.id)] = { grade, attr, rolledAt: t };
       writeDb(db);
       return { ok: true, grade, attr };
@@ -529,4 +543,4 @@ export async function localApi(path, body, token) {
 }
 
 // 테스트용 (게임 코드는 쓰지 않는다)
-export const __localTest = { rollGrade, rollAttr, xpToNext, derived, GRADE_TABLE, ATTR_POOL, DB_KEY };
+export const __localTest = { rollGrade, rollAttr, rollBook, xpToNext, derived, GRADE_TABLE, ATTR_POOL, DB_KEY };
