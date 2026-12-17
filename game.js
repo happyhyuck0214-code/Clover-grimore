@@ -1863,6 +1863,8 @@ $('#btn-logout').addEventListener('click', async () => {
   stage = null;
   R.world = null;
   $('#modal-menu').classList.remove('show');
+  // 로그인 화면에서는 곡을 멈춘다 (다시 시작하면 도입에서 이어서 흐른다)
+  Sound.stopMusic(0.8);
   showScreen('login');
 });
 
