@@ -611,6 +611,7 @@ function drawAvatar(ctx, sx, sy, u, cfg, opts) {
   const capH = headH * (style === 0 ? 0.22 : 0.34);
   box(ctx, -headW * 0.54, headTopY - headH * 0.03, headW * 1.08, capH, hair);
   box(ctx, -headW * 0.54, headTopY - headH * 0.05, headW * 1.08, headH * 0.06, hairD);
+  box(ctx, -headW * 0.44, headTopY - headH * 0.04, headW * 0.88, headH * 0.05, shade(hair, 0.16));
   if (style === 1) {
     box(ctx, -headW * 0.56, headTopY + capH * 0.5, headW * 0.1, headH * 0.5, hairD);
     box(ctx, headW * 0.46, headTopY + capH * 0.5, headW * 0.1, headH * 0.5, hairD);
@@ -829,7 +830,7 @@ export class World2D {
       { kind: 'circle', x: 0, z: -34, r: 19, color: '#a4906a' },
     ];
     for (let i = 0; i < 9; i++) {
-      this.decals.push({ kind: 'rect', x: (i % 2 ? 0.5 : -0.5), z: -10 - i * 3, w: 3.4, d: 4.4, color: '#cdb891' });
+      this.decals.push({ kind: 'rect', x: (i % 2 ? 0.5 : -0.5), z: -10 - i * 3, w: 3.4, d: 4.4, color: 'rgba(198,178,140,.92)' });
     }
     // 잔디 결 · 꽃 (투영 없이 지면 색만 살짝)
     this.grassSpots = [];
@@ -1311,11 +1312,20 @@ export class World2D {
         ctx.fillRect(0, 0, W, H);
         return;
       }
-      const rx = Math.max(far.scale * d.r * 1.15, W * 0.75);
-      const ry = Math.max(6, rx * sq * 0.5);
-      ellipseFill(ctx, far.x, far.y, rx, ry, d.color);
-      const top = far.y + ry * 0.2;
-      if (top < H) ctx.fillRect(0, top, W, H - top);
+      // 먼 쪽 가장자리를 경계로 화면 아래까지 칠한다. (타원을 덧그리면 경계가 판처럼 보인다)
+      const top = far.y;
+      if (top < H) {
+        // 경계를 부드럽게
+        const fade = Math.max(10, H * 0.05);
+        const g = ctx.createLinearGradient(0, top - fade, 0, top + fade);
+        g.addColorStop(0, rgba(d.color, 0));
+        g.addColorStop(0.5, rgba(d.color, 0.9));
+        g.addColorStop(1, d.color);
+        ctx.fillStyle = d.color;
+        ctx.fillRect(0, top + fade * 0.5, W, H - top - fade * 0.5);
+        ctx.fillStyle = g;
+        ctx.fillRect(0, top - fade, W, fade * 2);
+      }
       return;
     }
     // 마을 → 사냥터 길 조각: 네 모서리를 투영해 사각형으로 칠한다
@@ -1330,6 +1340,7 @@ export class World2D {
   }
 
   drawItem(ctx, it, t) {
+    if (window.CG2D_SKIP === it.kind) return;
     const x = it.x, y = it.y, u = it.s;
     switch (it.kind) {
       case 'house': {

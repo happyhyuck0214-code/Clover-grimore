@@ -408,6 +408,7 @@ export function buildAvatar(cfg = {}) {
   const style = cfg.hairStyle | 0;
   cube(0.54, 0.1, 0.5, hair, 0, 0.04, -0.01, hairGroup);
   cube(0.56, 0.04, 0.5, hairDark, 0, 0.1, -0.01, hairGroup);
+  cube(0.44, 0.05, 0.4, shade(hair, 0.16), 0, 0.1, 0.02, hairGroup);
   if (style === 0) {
     cube(0.4, 0.05, 0.38, hairDark, 0, -0.04, 0, hairGroup);
   } else if (style === 1) {
@@ -945,7 +946,7 @@ export class World {
 
     // 마을 → 사냥터 길
     for (let i = 0; i < 9; i++) {
-      const seg = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 4.4), mat(i % 2 ? '#c9b48c' : '#cdb891'));
+      const seg = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 4.4), mat('#c2ad86'));
       seg.rotation.x = -Math.PI / 2;
       seg.position.set((i % 2 ? 0.5 : -0.5), 0.06, -10 - i * 3);
       this.scene.add(seg);
