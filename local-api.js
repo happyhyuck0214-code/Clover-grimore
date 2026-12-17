@@ -53,10 +53,13 @@ function readDb() {
       if (!db[key] || typeof db[key] !== 'object') db[key] = {};
     }
     if (typeof db.seq !== 'number') db.seq = 1;
-    // 명칭 정정(자선님 → 다섯잎) 전에 저장된 진행도 이어서 쓸 수 있게
+    // 명칭 정정(자선님 → 다섯잎) 전에 저장된 진행도 이어서 쓸 수 있게.
+    // 다섯잎은 무효화 전용이므로 속성도 무효화로 맞춘다.
     for (const group of [db.chars, db.pending]) {
       for (const row of Object.values(group)) {
-        if (row && GRADE_ALIASES[row.grade]) row.grade = GRADE_ALIASES[row.grade];
+        if (!row) continue;
+        if (GRADE_ALIASES[row.grade]) row.grade = GRADE_ALIASES[row.grade];
+        if (row.grade === 'daseotip' && row.attr !== 'nullify') row.attr = 'nullify';
       }
     }
     return db;
