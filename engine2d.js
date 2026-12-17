@@ -641,7 +641,9 @@ function drawAvatar(ctx, sx, sy, u, cfg, opts) {
 // 슬라임 — 발 위치 기준
 function drawSlime(ctx, sx, sy, u, s, squash) {
   const scale = s.scale || 1;
-  const w = u * 1.2 * scale;
+  const jw = s.jigW || 0;                       // 적중 찌그러짐 (맞으면 옆으로 퍼지고 납작해진다)
+  const baseW = u * 1.2 * scale;
+  const w = baseW * (1 + jw * 0.3);
   if (w < 2) return;
   const water = s.type === 'water';
   const elite = s.variant === 'elite';
@@ -649,7 +651,7 @@ function drawSlime(ctx, sx, sy, u, s, squash) {
   const main = king ? '#8f5fd8' : elite ? (water ? '#4fe0c0' : '#ff9a4a') : (water ? '#5fc8b8' : '#f07a45');
   const dark = shade(main, -0.24);
   const hop = squash == null ? 1 : squash;
-  const hh = w * (0.5 + 0.16 * (1 - hop));
+  const hh = baseW * (0.5 + 0.16 * (1 - hop)) * (1 - jw * 0.35);
   const flash = s.flash > 0;
 
   ellipseFill(ctx, sx, sy, w * 0.46, w * 0.15, 'rgba(16,26,16,.24)');
@@ -866,7 +868,7 @@ export class World2D {
       element: water ? 'water' : 'fire',
       alive: true, respawn: 0, hop: Math.random() * TAU,
       home: new THREE.Vector3(), flash: 0, phase: Math.random() * TAU,
-      bounce: 0, squash: 1, hpBarTimer: 0, lunge: 0,
+      bounce: 0, squash: 1, hpBarTimer: 0, lunge: 0, jig: 0, jigU: 0, jigW: 0,
     };
   }
 
@@ -926,6 +928,17 @@ export class World2D {
     if (this.anim.prevY > 0.06 && this.playerHeight <= 0.01) {
       this.anim.land = Math.min(1, 0.35 + Math.abs(this.anim.vy) * 0.06);
       this.burst(new THREE.Vector3(x, 0.15, z), '#d8f0c8', 8, 2.6);
+      for (let i = 0; i < 3; i++) this.puff(x, z, '#d6c9a8', 0.13, 0.5);
+    }
+    // 걸을 때 발밑 먼지 · 대시할 때 잔상 먼지 (2D)
+    if (moving && this.playerHeight <= 0.05) {
+      this._dustAcc = (this._dustAcc || 0) + Math.hypot(dx, dz);
+      if (this._dustAcc > (opts.dash ? 0.3 : 1.2)) {
+        this._dustAcc = 0;
+        this.puff(x, z, opts.dash ? '#e8f2ff' : '#d6c9a8', opts.dash ? 0.14 : 0.1, opts.dash ? 0.7 : 0.35);
+      }
+    } else {
+      this._dustAcc = 0;
     }
     this.player.position.copy(this.playerPos);
     this.player.position.y = this.playerHeight;
@@ -938,6 +951,20 @@ export class World2D {
     this.castPose = Math.max(this.castPose, 0.85);
     this.castRing.material.opacity = 0.9;
     this.castRing.scale.setScalar(0.55);
+    // 마법진 잔광
+    this.castGlow = 1.7;
+  }
+
+  // 발밑 먼지 한 덩이 (빛나지 않는 파편 — 2D는 파편 배열을 그대로 쓴다)
+  puff(x, z, color, size, up) {
+    this.particles.push({
+      x: x + (Math.random() - 0.5) * 0.3, y: 0.05, z: z + (Math.random() - 0.5) * 0.3,
+      vx: (Math.random() - 0.5) * 0.8,
+      vy: (up == null ? 0.45 : up) + Math.random() * 0.35,
+      vz: (Math.random() - 0.5) * 0.8,
+      life: 0.42 + Math.random() * 0.25, t: 0,
+      size: size || 0.1, color: color || '#d6c9a8', grav: 0.8, glow: false,
+    });
   }
 
   // ── 스킬 ──
@@ -1011,9 +1038,13 @@ export class World2D {
     const mult = attrId ? elementMultiplier(attrId, slime.element) : 1;
     const total = damage * mult;
     slime.hp -= total;
-    slime.flash = 0.18;
+    slime.flash = 0.15;
+    // 적중 피드백 — 흰 섬광 + 쫀득한 찌그러짐 + 적중 지점의 짧은 고리
+    slime.jig = Math.min(1.5, (slime.jig || 0) + 0.85);
+    slime.jigU = 0;
     slime.hpBarTimer = 2.2;
     this.burst(slime.group.position.clone().setY(0.7 * slime.scale), attrOf(attrId).glow || '#ffffff', 6, 2.6);
+    this.rings.push({ kind: 'ring', x: slime.group.position.x, z: slime.group.position.z, t: 0, life: 0.26, radius: 0.85 * slime.scale, color: mult > 1 ? '#fff3c4' : '#ffffff' });
     this.addShake(mult > 1 ? 0.16 : 0.07);
     if (this.onDamage) this.onDamage(slime, Math.round(total), mult);
     if (slime.hp <= 0) {
@@ -1133,6 +1164,11 @@ export class World2D {
       const hop = Math.abs(Math.sin(t * (s.variant === 'king' ? 2.6 : 4) + s.hop));
       s.bounce = hop * 0.32 * s.scale;
       s.squash = hop;
+      if (s.jig > 0) {
+        s.jig = Math.max(0, s.jig - dt * 3.0);
+        s.jigU += dt;
+      }
+      s.jigW = s.jig > 0.01 ? Math.sin(s.jigU * 30) * s.jig : 0;
       if (s.flash > 0) s.flash -= dt;
     }
 
@@ -1198,9 +1234,10 @@ export class World2D {
       rp.phase += rp.speed * dt * 4.6;
     }
 
-    // 마법진
+    // 마법진 — 시전 직후에는 잔광이 천천히 사라진다
     const ringMat = this.castRing.material;
-    ringMat.opacity = Math.max(0, ringMat.opacity - dt * 2.4);
+    if (this.castGlow > 0) this.castGlow = Math.max(0, this.castGlow - dt * 1.1);
+    ringMat.opacity = Math.max(0, ringMat.opacity - dt * (this.castGlow > 0 ? 1.1 : 2.4));
     this.castRing.scale.setScalar(Math.min(1.4, this.castRing.scale.v + dt * 2));
   }
 

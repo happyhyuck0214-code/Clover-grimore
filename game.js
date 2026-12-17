@@ -7,6 +7,7 @@ import { createRenderer, World, Intro, Preview } from './engine.js';
 import * as E2 from './engine2d.js';
 import * as D from './data.js';
 import { localApi } from './local-api.js';
+import { Sound } from './audio.js';
 
 const $ = (sel) => document.querySelector(sel);
 const canvas = $('#view');
@@ -249,75 +250,10 @@ function computeDerived() {
   };
 }
 
-// ───────── WebAudio 임시 효과음 ─────────
-let actx = null;
-let muted = false;
-function audio() {
-  if (!('AudioContext' in window) && !('webkitAudioContext' in window)) return null;
-  if (!actx) {
-    try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return null; }
-  }
-  if (actx.state === 'suspended') actx.resume().catch(() => {});
-  return actx;
-}
-
-// 효과음 — 오실레이터 여러 겹 + (필요하면) 잡음. 파일 없이 만든다.
-const SFX_TABLE = {
-  cast: { tones: [['triangle', 420, 760, 0.06], ['sine', 840, 1200, 0.03]], d: 0.18 },
-  attack: { tones: [['square', 520, 240, 0.035], ['triangle', 260, 160, 0.03]], d: 0.1 },
-  hit: { tones: [['square', 220, 90, 0.045], ['sine', 440, 120, 0.02]], d: 0.1, noise: 0.05 },
-  kill: { tones: [['triangle', 320, 660, 0.05], ['sine', 880, 1320, 0.03]], d: 0.2 },
-  coin: { tones: [['sine', 980, 1460, 0.05], ['triangle', 1460, 1980, 0.02]], d: 0.14 },
-  level: { tones: [['sine', 523, 784, 0.07], ['sine', 784, 1046, 0.05], ['triangle', 1046, 1568, 0.02]], d: 0.5 },
-  hurt: { tones: [['sawtooth', 190, 70, 0.05], ['square', 120, 60, 0.02]], d: 0.22, noise: 0.06 },
-  ui: { tones: [['sine', 660, 880, 0.035]], d: 0.07 },
-  dash: { tones: [['triangle', 340, 90, 0.045], ['sine', 700, 200, 0.02]], d: 0.18, noise: 0.03 },
-  jump: { tones: [['triangle', 330, 640, 0.04], ['sine', 640, 900, 0.02]], d: 0.14 },
-  land: { tones: [['sine', 150, 80, 0.05]], d: 0.1, noise: 0.04 },
-  draw: { tones: [['sine', 220, 440, 0.05], ['triangle', 440, 660, 0.03]], d: 0.55 },
-  nullify: { tones: [['sawtooth', 120, 60, 0.06], ['square', 480, 120, 0.03]], d: 0.3, noise: 0.05 },
-};
-
-function sfx(kind) {
-  if (muted) return;
-  const ctx = audio();
-  if (!ctx) return;
-  const now = ctx.currentTime;
-  const t = SFX_TABLE[kind] || SFX_TABLE.ui;
-  try {
-    for (const [type, f0, f1, vol] of t.tones) {
-      const o = ctx.createOscillator();
-      const g = ctx.createGain();
-      o.type = type;
-      o.frequency.setValueAtTime(f0, now);
-      o.frequency.exponentialRampToValueAtTime(Math.max(40, f1), now + t.d);
-      g.gain.setValueAtTime(vol, now);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + t.d);
-      o.connect(g);
-      g.connect(ctx.destination);
-      o.start(now);
-      o.stop(now + t.d + 0.02);
-    }
-    if (t.noise) {
-      const len = Math.floor(ctx.sampleRate * t.d);
-      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-      const data = buf.getChannelData(0);
-      for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
-      const src = ctx.createBufferSource();
-      src.buffer = buf;
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(t.noise, now);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + t.d);
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(1200, now);
-      src.connect(filter);
-      filter.connect(g);
-      g.connect(ctx.destination);
-      src.start(now);
-    }
-  } catch (e) { /* 소리를 못 내도 게임은 계속된다 */ }
-}
+// ───────── 사운드 ─────────
+// BGM·효과음은 전부 audio.js가 WebAudio로 합성한다 (오디오 파일 없음).
+// 첫 입력에서 잠금이 풀리고, 그때부터 BGM이 흐른다 — audio.js의 armUnlock().
+function sfx(kind, opts) { return Sound.play(kind, opts); }
 
 // ───────── 렌더 루프 ─────────
 function resize() {
@@ -452,7 +388,8 @@ function startIntro() {
   introDone = false;
   const myToken = ++introToken;
   stage = { type: 'intro', obj: null, line: -1, t: 0 };
-  sfx('level');
+  sfx('drawOpen');
+  Sound.startMusic('village');   // 도입부터 마을 BGM이 깔린다 (첫 입력에서 잠금이 풀린다)
   // 두 번의 rAF: 첫 번째에 배경이 실제로 그려진 뒤, 두 번째에 무거운 장면 생성을 한다
   requestAnimationFrame(() => requestAnimationFrame(() => {
     if (myToken !== introToken || introDone) return;
@@ -658,7 +595,7 @@ function escapeHtml(s) {
 async function beginRoll() {
   if (Draw.busy) return;
   Draw.busy = true;
-  sfx('level');
+  sfx('drawOpen');
   $('#css-book').classList.add('open');
   $('#book-glow').style.opacity = '1';
   $('#draw-title').textContent = '표지의 봉인이 풀린다';
@@ -696,7 +633,7 @@ async function rollAttribute() {
   if (Draw.busy) return;
   Draw.busy = true;
   const a = D.attrOf(Draw.attr);
-  sfx(a.nullify ? 'nullify' : 'cast');
+  sfx(a.nullify ? 'nullify' : 'cast', { attr: Draw.attr });
   const body = $('#draw-body');
   if (a.nullify) $('#scr-draw').classList.add('nullify-mode');
   body.innerHTML = `
@@ -720,7 +657,9 @@ async function rollAttribute() {
   wheel.style.color = a.color;
   wheel.style.borderColor = a.color;
   wheel.style.boxShadow = `0 0 46px ${hexA(a.glow || a.color, .6)}`;
-  sfx(a.nullify ? 'nullify' : 'level');
+  // 속성 확정 — 속성 계열 시전음 + 등급별 뽑기 연출음
+  sfx(a.nullify ? 'nullify' : 'cast', { attr: Draw.attr });
+  sfx(Draw.grade === 'daseotip' ? 'drawDaseotip' : Draw.grade === 'neip' ? 'drawNeip' : 'drawSeip');
   $('#book-glow').style.background = `radial-gradient(circle, ${hexA(a.color, .55)}, rgba(0,0,0,0) 68%)`;
   await sleep(420);
   Draw.step = 2;
@@ -855,6 +794,8 @@ function createWorldStage() {
   world.player.rotation.y = R.facing;
   world.onDamage = (slime, dmg, mult) => {
     showDamage(slime.group.position.clone().setY(1.4), dmg, mult);
+    // 타격음은 지금 쓰는 속성에 따라 질감이 달라지고, 상성 우위면 한 겹 더 날카롭다
+    sfx('hit', { attr: P.attr, weak: mult > 1 });
   };
   world.onPlayerHit = (dmg) => hurtPlayer(dmg);
   world.onSlimeDie = (slime) => onSlimeDie(slime);
@@ -902,6 +843,7 @@ function enterWorld(char) {
   if (!createWorldStage()) return;
 
   showScreen('game');
+  Sound.startMusic('village');
   $('#zone-name').textContent = '변두리 마을';
   updateStaticHud();
   updateHud(true);
@@ -910,7 +852,8 @@ function enterWorld(char) {
   setTimeout(() => showToast('WASD 이동 · Space 점프 · Shift 시프트락 · 클릭/공격 · 1·2 스킬 · Q 대시', false, 2800), 2700);
   if (P.guest) setTimeout(() => showToast('비회원 체험 — 이 화면을 닫으면 진행이 저장되지 않습니다', false, 3600), 6100);
   lastFrame = performance.now();
-  Net.tick({ seq: 0, pos: { x: R.pos.x, z: R.pos.z }, yaw: R.yaw, hp: R.hp, mp: R.mp, kills: [] }).catch(() => {});
+  // 비회원은 서버에 올릴 것이 없다 — 부르면 401만 남는다
+  if (P.loggedIn && !P.guest) Net.tick({ seq: 0, pos: { x: R.pos.x, z: R.pos.z }, yaw: R.yaw, hp: R.hp, mp: R.mp, kills: [] }).catch(() => {});
 }
 
 
@@ -939,7 +882,7 @@ function tryJump(isTap = false) {
     R.jumpsLeft -= 1;
     R.velY = JUMP_VEL * 0.92;
     R.posY = Math.max(R.posY, 0.02);
-    sfx('jump');
+    sfx('doubleJump');
     if (R.world && R.world.burst) R.world.burst(new THREE.Vector3(R.pos.x, R.posY + 0.2, R.pos.z), '#ffffff', 8, 2.4);
   }
 }
@@ -1347,6 +1290,19 @@ function updateGame(dt) {
   R.pos.z = clamp(R.pos.z, -50, 50);
   resolveCollisions(R.pos);
 
+  // 발소리 — 실제로 움직인 거리로만 운다 (제자리에서 나지 않게)
+  if (moving && R.dashTime <= 0 && R.posY <= 0.02) {
+    R.stepAcc = (R.stepAcc || 0) + speed * mag * dt;
+    const stride = 0.95 - 0.25 * mag;   // 천천히 걸으면 간격이 길고, 달리면 짧다
+    if (R.stepAcc >= stride) {
+      R.stepAcc = 0;
+      R.stepSide = -(R.stepSide || 1);  // 좌우로 번갈아
+      sfx(mag > 0.62 ? 'stepRun' : 'step', { vol: 0.55 + 0.45 * mag, pan: R.stepSide * 0.18 });
+    }
+  } else {
+    R.stepAcc = 0;
+  }
+
   // 시점도 부드럽게 따라간다 (드래그가 뚝뚝 끊기지 않게)
   const camK = 1 - Math.exp(-20 * dt);
   R.camYaw = angleLerp(R.camYaw, R.yaw, camK);
@@ -1455,7 +1411,7 @@ function useSkill(n) {
     R.cds.s2 = 3.2 * P.derived.cdMul;
   }
   R.world.playCast(n);
-  sfx(a.nullify ? 'nullify' : 'cast');
+  sfx(a.nullify ? 'nullify' : 'cast', { attr: P.attr });
   if (R.world.addShake) R.world.addShake(n === 2 ? 0.4 : 0.12);
   updateSkillBar();
 }
@@ -1469,7 +1425,7 @@ function basicAttack() {
   const dir = aimDirection();
   const origin = new THREE.Vector3(R.pos.x, 1.15, R.pos.z).addScaledVector(dir, 0.5);
   R.world.castBolt(origin, dir, P.attr, dmg, 31, 0.19, '#ffe6b0');
-  sfx('attack');
+  sfx('attack', { attr: P.attr });
 }
 
 // 시점 정면의 가까운 적에게 자연스럽게 조준한다 (모바일·PC 공통).
@@ -1517,7 +1473,9 @@ function onSlimeDie(slime) {
   const coinGain = Math.round((6 + slime.level * 6) * bonus);
   P.xp += xpGain;
   P.coins += coinGain;
-  sfx('kill');
+  // 처치음 — 보통/엘리트/왕을 다르게
+  sfx(slime.variant === 'king' ? 'killKing' : slime.variant === 'elite' ? 'killElite' : 'kill');
+  sfx('coin', { delay: 0.09 });
   showDamage(slime.group.position.clone().setY(1.1), '+' + coinGain, 1, true);
   if (slime.variant === 'king') showToast('슬라임 왕을 쓰러뜨렸다!', true, 2000);
   else if (slime.variant === 'elite') showToast('엘리트 슬라임 처치', false, 1200);
@@ -1572,7 +1530,7 @@ function die() {
     R.dashTime = 0;
     R.posY = 0;
     R.velY = 0;
-    sendTick();
+    if (P.loggedIn && !P.guest) sendTick();   // 비회원은 올릴 곳이 없다(401만 남는다)
   }, 1400);
 }
 
@@ -1779,6 +1737,8 @@ function updateZone() {
   if (z === R.zone) return;
   R.zone = z;
   $('#zone-name').textContent = z === 'field' ? '변두리 · 슬라임 사냥터' : '변두리 마을';
+  // 사냥터에서는 BGM에 낮은 박동이 더해진다 (같은 곡, 다른 기분)
+  Sound.setScene(z);
 }
 
 // ───────── 스탯 / 메뉴 ─────────
@@ -1849,6 +1809,42 @@ function toggleMenu() {
 $('#btn-stats').addEventListener('click', toggleStats);
 $('#btn-close-stats').addEventListener('click', () => $('#modal-stats').classList.remove('show'));
 $('#btn-menu').addEventListener('click', toggleMenu);
+// ───────── 소리 ─────────
+// HUD의 한 버튼은 '모두 끄기/켜기', 메뉴 안에는 배경음악·효과음을 따로 둔다.
+// 설정은 localStorage(cg_sound)에 남아 다음에 열 때도 유지된다.
+function updateSoundUi() {
+  const musicBtn = $('#btn-music');
+  const sfxBtn = $('#btn-sfx');
+  const hudBtn = $('#btn-sound');
+  if (musicBtn) {
+    musicBtn.setAttribute('aria-pressed', Sound.musicOn ? 'true' : 'false');
+    musicBtn.textContent = Sound.musicOn ? '켜짐' : '꺼짐';
+  }
+  if (sfxBtn) {
+    sfxBtn.setAttribute('aria-pressed', Sound.sfxOn ? 'true' : 'false');
+    sfxBtn.textContent = Sound.sfxOn ? '켜짐' : '꺼짐';
+  }
+  if (hudBtn) {
+    const on = Sound.musicOn || Sound.sfxOn;
+    hudBtn.textContent = on ? '🔊' : '🔇';
+    hudBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    hudBtn.title = on ? '소리 끄기' : '소리 켜기';
+    hudBtn.classList.toggle('off', !on);
+  }
+}
+
+function toggleSoundAll() {
+  const on = Sound.musicOn || Sound.sfxOn;
+  Sound.setMusic(!on);
+  Sound.setSfx(!on);
+  updateSoundUi();
+}
+
+$('#btn-sound').addEventListener('click', toggleSoundAll);
+$('#btn-music').addEventListener('click', () => { Sound.setMusic(!Sound.musicOn); updateSoundUi(); });
+$('#btn-sfx').addEventListener('click', () => { Sound.setSfx(!Sound.sfxOn); updateSoundUi(); });
+updateSoundUi();
+
 $('#btn-resume').addEventListener('click', () => $('#modal-menu').classList.remove('show'));
 $('#btn-save').addEventListener('click', async () => {
   if (P.guest) { showToast('비회원은 저장되지 않습니다', false, 1600); return; }
@@ -1889,6 +1885,15 @@ window.addEventListener('pagehide', () => {
 // 지금 상태를 읽어 볼 수 있게 열어만 둔다 (게임 로직은 이 객체를 쓰지 않는다).
 window.CG = {
   R, P, Draw, D,
+  // 소리 진단 — 상태·크기 측정·오프라인 렌더(테스트에서 실제 파형을 잰다)
+  sound: {
+    state: () => Sound.state(),
+    play: (name, opts) => Sound.play(name, opts),
+    unlock: () => Sound.unlock(),
+    setMusic: (on) => { Sound.setMusic(on); updateSoundUi(); },
+    setSfx: (on) => { Sound.setSfx(on); updateSoundUi(); },
+    renderOffline: (items, seconds) => Sound.renderOffline(items, seconds),
+  },
   state: () => ({
     posY: R.posY, velY: R.velY, yaw: R.yaw, camYaw: R.camYaw, pitch: R.pitch, camPitch: R.camPitch,
     facing: R.facing, turn: R.turn, shiftLock: R.shiftLock, x: R.pos.x, z: R.pos.z,

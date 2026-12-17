@@ -1561,6 +1561,17 @@ export class World {
     if (this.anim.prevY > 0.06 && this.playerHeight <= 0.01) {
       this.anim.land = Math.min(1, 0.35 + Math.abs(this.anim.vy) * 0.06);
       this.burst(new THREE.Vector3(x, 0.15, z), '#d8f0c8', 8, 2.6);
+      for (let i = 0; i < 3; i++) this.dust(x, z, '#d6c9a8', 0.13, 0.5);
+    }
+    // 걸을 때 발밑 먼지 · 대시할 때 잔상 먼지
+    if (moving && this.playerHeight <= 0.05) {
+      this._dustAcc = (this._dustAcc || 0) + dist;
+      if (this._dustAcc > (opts.dash ? 0.28 : 1.15)) {
+        this._dustAcc = 0;
+        this.dust(x, z, opts.dash ? '#e8f2ff' : '#d6c9a8', opts.dash ? 0.15 : 0.09 + Math.random() * 0.04, opts.dash ? 0.7 : 0.35);
+      }
+    } else {
+      this._dustAcc = 0;
     }
     this.player.position.set(x, this.playerHeight, z);
     this.player.rotation.y = yaw;
@@ -1732,6 +1743,8 @@ export class World {
     this.castRing.r2.material.opacity = 0.9;
     this.castRing.scale.setScalar(0.55);
     this.castRing.halo.material.opacity = 0.7;
+    // 마법진 잔광 — 시전이 끝난 뒤에도 발밑에 빛이 조금 남는다
+    this.castGlow = Math.max(this.castGlow || 0, 1.7);
     if (which === 2) this.addShake(0.22);
   }
 
@@ -1776,6 +1789,7 @@ export class World {
       type, element: water ? 'water' : 'fire', variant, scale,
       alive: true, respawn: 0, hop: Math.random() * Math.PI * 2,
       home: new THREE.Vector3(), flash: 0, phase: Math.random() * 6.28,
+      jig: 0, jigU: 0, jigW: 0,
       hpBar: null, hpBarTimer: 0,
     };
     // HP 바 (맞으면 잠깐 뜬다)
@@ -1963,9 +1977,14 @@ export class World {
     const mult = attrId ? elementMultiplier(attrId, slime.element) : 1;
     const total = damage * mult;
     slime.hp -= total;
-    slime.flash = 0.18;
+    slime.flash = 0.15;
+    // 적중 피드백 — 흰 섬광 + 쫀득하게 찌그러졌다 돌아오는 몸
+    slime.jig = Math.min(1.5, (slime.jig || 0) + 0.85);
+    slime.jigU = 0;
     this.updateHpBar(slime);
-    this.burst(slime.group.position.clone().setY(0.7 * slime.scale), (attrOf(attrId).glow || '#ffffff'), 6, 2.6);
+    const hitPos = slime.group.position.clone().setY(0.7 * slime.scale);
+    this.burst(hitPos, (attrOf(attrId).glow || '#ffffff'), 6, 2.6);
+    this.impactRing(hitPos, mult > 1 ? '#fff3c4' : '#ffffff');
     this.addShake(mult > 1 ? 0.16 : 0.07);
     if (this.onDamage) this.onDamage(slime, Math.round(total), mult);
     if (slime.hp <= 0) {
@@ -1977,6 +1996,63 @@ export class World {
       this.burst(pos, '#ffe08a', 8, 3.4);
       this.addShake(slime.variant === 'king' ? 0.55 : 0.2);
       if (this.onSlimeDie) this.onSlimeDie(slime);
+    }
+  }
+
+  // 적중 지점에 짧게 번지는 고리 — 타격이 '닿았다'는 느낌을 준다 (지오메트리는 하나를 돌려 쓴다)
+  impactRing(pos, color) {
+    if (!this._hitRingGeo) this._hitRingGeo = new THREE.RingGeometry(0.26, 0.44, 16);
+    const m = new THREE.Mesh(this._hitRingGeo, new THREE.MeshBasicMaterial({
+      color: color || '#ffffff', transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false,
+    }));
+    m.rotation.x = -Math.PI / 2;
+    m.position.set(pos.x, Math.max(0.07, pos.y - 0.5), pos.z);
+    this.scene.add(m);
+    this.rings.push({ mesh: m, t: 0, life: 0.28, radius: 1, shared: true });
+  }
+
+  // 발밑 먼지 — 공용 상자 16개를 돌려 쓴다 (매번 지오메트리를 만들지 않는다)
+  initDust() {
+    this.dustGeo = new THREE.BoxGeometry(1, 1, 1);
+    this.dustPool = [];
+    for (let i = 0; i < 16; i++) {
+      const m = new THREE.Mesh(this.dustGeo, new THREE.MeshBasicMaterial({
+        color: '#d9cdb0', transparent: true, opacity: 0, depthWrite: false,
+      }));
+      m.visible = false;
+      this.scene.add(m);
+      this.dustPool.push({ mesh: m, t: 0, life: 0.5, v: new THREE.Vector3(), size: 0.12 });
+    }
+    this.dustIdx = 0;
+  }
+
+  dust(x, z, color, size, up) {
+    if (!this.dustPool) this.initDust();
+    const d = this.dustPool[this.dustIdx++ % this.dustPool.length];
+    d.mesh.position.set(x + (Math.random() - 0.5) * 0.35, 0.05, z + (Math.random() - 0.5) * 0.35);
+    d.mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+    d.size = size || 0.11;
+    d.mesh.scale.setScalar(d.size);
+    d.mesh.material.color.set(color || '#d9cdb0');
+    d.mesh.material.opacity = 0.45;
+    d.mesh.visible = true;
+    d.v.set((Math.random() - 0.5) * 0.8, (up == null ? 0.45 : up) + Math.random() * 0.35, (Math.random() - 0.5) * 0.8);
+    d.t = 0;
+    d.life = 0.42 + Math.random() * 0.25;
+  }
+
+  updateDust(dt) {
+    if (!this.dustPool) return;
+    for (const d of this.dustPool) {
+      if (!d.mesh.visible) continue;
+      d.t += dt;
+      const k = d.t / d.life;
+      if (k >= 1) { d.mesh.visible = false; continue; }
+      d.v.y -= 0.8 * dt;
+      d.mesh.position.addScaledVector(d.v, dt);
+      d.mesh.rotation.x += dt * 2.2;
+      d.mesh.scale.setScalar(d.size * (1 + k * 1.7));
+      d.mesh.material.opacity = 0.45 * (1 - k);
     }
   }
 
@@ -2080,10 +2156,17 @@ export class World {
       // 통통 튀기 + 찌그러짐
       const hop = Math.abs(Math.sin(t * (s.variant === 'king' ? 2.6 : 4) + s.hop));
       s.group.position.y = hop * 0.32 * s.scale;
-      const sx = 1 + (1 - hop) * 0.09;
-      const sy = 1 - (1 - hop) * 0.14;
+      // 맞은 직후 — 납작해졌다가 통통 튀어 돌아온다 (감쇠하는 흔들림)
+      if (s.jig > 0) {
+        s.jig = Math.max(0, s.jig - dt * 3.0);
+        s.jigU += dt;
+      }
+      const wob = s.jig > 0.01 ? Math.sin(s.jigU * 30) * s.jig : 0;
+      s.jigW = wob;   // 테스트·진단용
+      const sx = 1 + (1 - hop) * 0.09 + wob * 0.26;
+      const sy = 1 - (1 - hop) * 0.14 - wob * 0.34;
       s.base.scale.set(sx, sy, sx);
-      s.top.scale.set(1 + (1 - hop) * 0.05, sy * 1.04, 1 + (1 - hop) * 0.05);
+      s.top.scale.set(1 + (1 - hop) * 0.05 + wob * 0.2, sy * 1.04, 1 + (1 - hop) * 0.05 + wob * 0.2);
       // 눈이 플레이어 쪽을 본다
       if (dist < 17) {
         const look = Math.hypot(toPlayer.x, toPlayer.z) || 1;
@@ -2149,7 +2232,7 @@ export class World {
       }
       if (k >= 1) {
         this.scene.remove(r.mesh);
-        if (r.mesh.geometry) r.mesh.geometry.dispose();
+        if (r.mesh.geometry && !r.shared) r.mesh.geometry.dispose();
         if (r.mesh.material) r.mesh.material.dispose();
         this.rings.splice(i, 1);
       }
@@ -2172,6 +2255,9 @@ export class World {
         this.particles.splice(i, 1);
       }
     }
+
+    // 발밑 먼지
+    this.updateDust(dt);
 
     // 같은 방의 다른 플레이어
     for (const [, rp] of this.remote) {
@@ -2199,9 +2285,11 @@ export class World {
     // 마법진 — 시전·대시·이동 중에만 은은하게
     const ring = this.castRing;
     const active = Math.max(pose.castT, this.anim.dash, this.anim.speed * 0.4);
-    ring.r1.material.opacity = Math.max(0, ring.r1.material.opacity - dt * 2.4);
-    ring.r2.material.opacity = Math.max(0, ring.r2.material.opacity - dt * 2.0);
-    ring.halo.material.opacity = Math.max(0.06, 0.08 + active * 0.25);
+    if (this.castGlow > 0) this.castGlow = Math.max(0, this.castGlow - dt * 1.1);
+    // 시전 직후에는 잔광이 천천히 사라진다 (예전에는 0.4초면 사라졌다)
+    ring.r1.material.opacity = Math.max(0, ring.r1.material.opacity - dt * (this.castGlow > 0 ? 1.1 : 2.4));
+    ring.r2.material.opacity = Math.max(0, ring.r2.material.opacity - dt * (this.castGlow > 0 ? 0.9 : 2.0));
+    ring.halo.material.opacity = Math.max(0.06, 0.08 + active * 0.25 + (this.castGlow || 0) * 0.13);
     const breath = 1 + Math.sin(t * 2.2) * 0.03;
     const scale = Math.min(1.4, ring.scale.v + dt * 2);
     ring.scale.v = scale;

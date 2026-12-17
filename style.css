@@ -1144,6 +1144,45 @@ body.touch .hint { display: none; }
 
 .menu-info { font-size: 12.5px; line-height: 1.8; color: var(--parch-dim); margin-bottom: 12px; }
 .menu-info b { color: #f6ecd2; }
+
+/* 소리 설정 — 메뉴 안에서 배경음악·효과음을 따로 끌 수 있다 */
+.sound-box {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 0 0 12px;
+  padding: 9px 11px 10px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, .04);
+  border: 1px solid var(--line);
+}
+.sound-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.sound-label { font-size: 12px; font-weight: 700; color: var(--parch-dim); }
+.sound-toggle {
+  min-width: 62px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: rgba(216, 180, 90, .16);
+  border: 1px solid rgba(216, 180, 90, .45);
+  color: #f6ecd2;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 800;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.sound-toggle[aria-pressed="false"] {
+  background: rgba(140, 140, 140, .1);
+  border-color: rgba(205, 189, 155, .18);
+  color: rgba(205, 189, 155, .55);
+}
+.sound-toggle:active { filter: brightness(1.2); }
+
+/* HUD 소리 버튼 — 끄면 흐려진다 */
+.icon-btn.sound-btn { font-size: 13px; padding: 0 8px; }
+.icon-btn.sound-btn.off { opacity: .55; }
+.icon-btn.sound-btn[aria-pressed="true"] { border-color: rgba(216, 180, 90, .4); }
 .modal-card .btn { margin-top: 8px; }
 .modal-card .btn:first-of-type { margin-top: 4px; }
 

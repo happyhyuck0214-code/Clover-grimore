@@ -13,6 +13,7 @@
 <link rel="modulepreload" href="engine.js">
 <link rel="modulepreload" href="data.js">
 <link rel="modulepreload" href="local-api.js">
+<link rel="modulepreload" href="audio.js">
 <link rel="modulepreload" href="game.js">
 </head>
 <body>
@@ -134,6 +135,7 @@
     </div>
 
     <div class="hud-actions">
+      <button class="icon-btn sound-btn" id="btn-sound" type="button" title="소리 끄기" aria-pressed="true">🔊</button>
       <button class="icon-btn" id="btn-stats" title="스탯 (K)">스탯<span class="badge" id="sp-badge" hidden>0</span></button>
       <button class="icon-btn" id="btn-menu" title="메뉴 (Esc)">☰</button>
     </div>
@@ -196,6 +198,17 @@
     <div class="modal-card">
       <h3>메뉴</h3>
       <div class="menu-info" id="menu-info"></div>
+      <!-- 소리 — 배경음악과 효과음을 따로 끌 수 있다 (HUD의 🔊은 둘 다) -->
+      <div class="sound-box">
+        <div class="sound-row">
+          <span class="sound-label">배경 음악</span>
+          <button class="sound-toggle" id="btn-music" type="button" aria-pressed="true">켜짐</button>
+        </div>
+        <div class="sound-row">
+          <span class="sound-label">효과음</span>
+          <button class="sound-toggle" id="btn-sfx" type="button" aria-pressed="true">켜짐</button>
+        </div>
+      </div>
       <button class="btn btn-primary" id="btn-resume">계속하기</button>
       <button class="btn btn-ghost" id="btn-save">지금 저장</button>
       <button class="btn btn-ghost" id="btn-logout">로그아웃</button>
