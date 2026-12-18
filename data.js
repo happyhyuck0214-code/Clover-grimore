@@ -360,6 +360,67 @@ export function xpToNext(level) {
   return Math.round(2000 * Math.pow(level / 10, 1.9));
 }
 
+// ───────── 퀘스트 (2026-12-18 추가) ─────────
+// 초보자가 막히지 않으면서 레벨이 빨리 오르도록 연쇄 퀘스트 → 반복 퀘스트로 이어진다.
+// 보상(XP·코인)은 app.py의 QUEST_REWARDS / web/local-api.js와 같은 값이어야 한다.
+//   type: 'auto'(이미 완료) · 'reach'(구역 도착) · 'kill'(처치)
+//   match: 'normal' | 'elite' | 'king' | 'any'   by: 'skill'이면 스킬 처치만 센다
+export const QUEST_DEFS = {
+  q_book: {
+    id: 'q_book', title: '마도서 뽑기', desc: '대도서관에서 마도서를 받았다. 이제 모험을 시작한다.',
+    icon: '📖', type: 'auto', goal: 1, xp: 100, coins: 50,
+  },
+  q_field: {
+    id: 'q_field', title: '사냥터로 이동', desc: '마을 남쪽 길로 내려가 슬라임 사냥터에 들어간다.',
+    icon: '🗺️', type: 'reach', zone: 'field', goal: 1, xp: 150, coins: 60,
+    target: { x: 0, z: -19, label: '슬라임 사냥터' },
+  },
+  q_slay: {
+    id: 'q_slay', title: '슬라임 5마리 처치', desc: '사냥터의 슬라임을 처치한다. 기본 공격과 스킬 어느 쪽이든 좋다.',
+    icon: '⚔️', type: 'kill', match: 'normal', goal: 5, xp: 220, coins: 90,
+  },
+  q_skill: {
+    id: 'q_skill', title: '스킬로 3마리 처치', desc: '1·2번 속성 스킬(또는 스킬 버튼)로 슬라임을 처치한다.',
+    icon: '✨', type: 'kill', match: 'any', by: 'skill', goal: 3, xp: 280, coins: 110,
+  },
+  q_elite: {
+    id: 'q_elite', title: '엘리트 슬라임 처치', desc: '사냥터 안쪽의 엘리트 슬라임을 쓰러뜨린다.',
+    icon: '💠', type: 'kill', match: 'elite', goal: 1, xp: 450, coins: 180,
+  },
+  q_king: {
+    id: 'q_king', title: '왕 슬라임 도전', desc: '사냥터 중심에 있는 왕 슬라임을 쓰러뜨린다.',
+    icon: '👑', type: 'kill', match: 'king', goal: 1, xp: 800, coins: 350,
+  },
+  r_slay: {
+    id: 'r_slay', title: '슬라임 사냥 (반복)', desc: '슬라임 8마리를 처치하면 다시 보상이 온다.',
+    icon: '🔁', type: 'kill', match: 'any', goal: 8, xp: 350, coins: 150, repeat: true,
+  },
+  r_elite: {
+    id: 'r_elite', title: '엘리트 토벌 (반복)', desc: '엘리트 슬라임 2마리를 처치한다.',
+    icon: '🔁', type: 'kill', match: 'elite', goal: 2, xp: 600, coins: 240, repeat: true,
+  },
+  r_king: {
+    id: 'r_king', title: '왕 토벌 (반복)', desc: '왕 슬라임을 다시 쓰러뜨린다.',
+    icon: '🔁', type: 'kill', match: 'king', goal: 1, xp: 900, coins: 400, repeat: true,
+  },
+};
+
+export const QUEST_CHAIN = ['q_book', 'q_field', 'q_slay', 'q_skill', 'q_elite', 'q_king'];
+export const QUEST_REPEAT = ['r_slay', 'r_elite', 'r_king'];
+
+export function questOf(id) {
+  return QUEST_DEFS[id] || null;
+}
+
+// 연쇄 퀘스트를 다 깨면 반복 퀘스트가 돌아가며 이어진다.
+export function nextQuestId(id) {
+  const i = QUEST_CHAIN.indexOf(id);
+  if (i >= 0) return i < QUEST_CHAIN.length - 1 ? QUEST_CHAIN[i + 1] : QUEST_REPEAT[0];
+  const j = QUEST_REPEAT.indexOf(id);
+  if (j >= 0) return QUEST_REPEAT[(j + 1) % QUEST_REPEAT.length];
+  return QUEST_CHAIN[0];
+}
+
 export const SLICE_NOTES = [
   '세잎 84% · 네잎 14% · 다섯잎 2%. 다섯잎은 속성 대신 무효화(안티 매직) 전용입니다.',
   '상위 속성(빛·어둠·그림자·시간·공간·중력)은 뽑기에서 낮은 확률로 나옵니다.',

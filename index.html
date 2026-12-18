@@ -140,6 +140,33 @@
       <button class="icon-btn" id="btn-menu" title="메뉴 (Esc)">☰</button>
     </div>
 
+    <!-- 퀘스트 패널 — 지금 할 일·진행도·보상, 그리고 길안내 화살표 ON/OFF (2026-12-18) -->
+    <div class="quest-panel" id="quest-panel">
+      <div class="quest-head">
+        <span class="quest-kicker">퀘스트</span>
+        <button class="quest-arrow-toggle on" id="btn-quest-arrow" type="button" aria-pressed="true" title="길안내 화살표 켜기/끄기">
+          <span class="qa-ico">🧭</span>화살표 <b id="quest-arrow-state">ON</b>
+        </button>
+      </div>
+      <div class="quest-title" id="quest-title">마도서 뽑기</div>
+      <div class="quest-desc" id="quest-desc"></div>
+      <div class="quest-progress">
+        <div class="quest-bar"><i id="quest-fill"></i></div>
+        <span id="quest-count">0 / 1</span>
+      </div>
+      <div class="quest-reward" id="quest-reward"></div>
+      <button class="quest-claim" id="btn-quest-claim" type="button" hidden>보상 받기</button>
+    </div>
+
+    <!-- 길안내 화살표 — 현재 퀘스트 목표를 향해 캐릭터 주위에서 돈다 (3D·2D 공통) -->
+    <div class="quest-arrow hidden" id="quest-arrow" aria-hidden="true">
+      <div class="qa-rot" id="quest-arrow-rot">
+        <svg viewBox="0 0 48 48" width="42" height="42" aria-hidden="true"><path d="M24 4 L41 40 L24 32 L7 40 Z" fill="#ffe08a" stroke="#3b2a0c" stroke-width="3" stroke-linejoin="round"/></svg>
+      </div>
+      <span class="qa-dist" id="quest-arrow-dist">0m</span>
+      <span class="qa-label" id="quest-arrow-label"></span>
+    </div>
+
     <!-- 시프트락 토글 — 켜면 조준 십자선이 뜨고 캐릭터가 카메라 정면을 본다 -->
     <button class="shift-btn" id="btn-shiftlock" title="시프트락 (Shift)" aria-pressed="false">
       <span class="shift-ico">🔒</span><span class="shift-txt">시프트락</span>
@@ -185,6 +212,32 @@
     <div class="toast" id="toast"></div>
   </div>
 
+  <!-- 초보자 튜토리얼 — 처음 마을에 들어오면 단계별로 조작을 안내한다 (배경은 입력을 막지 않는다) -->
+  <div id="tut" class="tut" hidden>
+    <div class="tut-card" role="dialog" aria-label="초보자 튜토리얼">
+      <div class="tut-top">
+        <span class="tut-step" id="tut-stepno">1 / 7</span>
+        <span class="tut-heading">초보자 안내</span>
+        <button class="tut-skip" id="tut-skip" type="button">건너뛰기</button>
+      </div>
+      <div class="tut-main">
+        <div class="tut-ico" id="tut-ico">📖</div>
+        <div class="tut-copy">
+          <div class="tut-title" id="tut-title"></div>
+          <p class="tut-text" id="tut-text"></p>
+        </div>
+      </div>
+      <div class="tut-keys" id="tut-keys"></div>
+      <div class="tut-foot">
+        <div class="tut-dots" id="tut-dots"></div>
+        <div class="tut-nav">
+          <button class="tut-back" id="tut-back" type="button">이전</button>
+          <button class="btn btn-primary tut-next" id="tut-next" type="button">다음</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div class="modal" id="modal-stats">
     <div class="modal-card">
       <h3>스탯 <span class="sp-left">남은 포인트 <b id="sp-left">0</b></span></h3>
@@ -210,6 +263,7 @@
         </div>
       </div>
       <button class="btn btn-primary" id="btn-resume">계속하기</button>
+      <button class="btn btn-ghost" id="btn-tutorial">튜토리얼 다시 보기</button>
       <button class="btn btn-ghost" id="btn-save">지금 저장</button>
       <button class="btn btn-ghost" id="btn-logout">로그아웃</button>
     </div>

@@ -968,7 +968,8 @@ export class World2D {
   }
 
   // ── 스킬 ──
-  castBolt(origin, dir, attrId, damage, speed, size, tint) {
+  // source: 'attack'(기본 공격) | 'skill'(속성 스킬) — 퀘스트(스킬로 처치) 판정에 쓰인다
+  castBolt(origin, dir, attrId, damage, speed, size, tint, source) {
     const attr = attrOf(attrId);
     this.projectiles.push({
       pos: origin.clone(),
@@ -982,10 +983,11 @@ export class World2D {
       size: size || 0.26,
       life: 2.4,
       trail: 0,
+      source: source || 'attack',
     });
   }
 
-  castNova(center, attrId, damage, radius, tint) {
+  castNova(center, attrId, damage, radius, tint, source) {
     const attr = attrOf(attrId);
     const color = tint || attr.color;
     const glow = attr.glow || color;
@@ -1029,15 +1031,16 @@ export class World2D {
     for (const s of this.slimes) {
       if (!s.alive) continue;
       const d = Math.hypot(s.group.position.x - center.x, s.group.position.z - center.z);
-      if (d <= rad) this.hitSlime(s, damage, attrId);
+      if (d <= rad) this.hitSlime(s, damage, attrId, source || 'skill');
     }
   }
 
-  hitSlime(slime, damage, attrId) {
+  hitSlime(slime, damage, attrId, source) {
     if (!slime.alive) return;
     const mult = attrId ? elementMultiplier(attrId, slime.element) : 1;
     const total = damage * mult;
     slime.hp -= total;
+    slime.killedBy = source || 'attack';
     slime.flash = 0.15;
     // 적중 피드백 — 흰 섬광 + 쫀득한 찌그러짐 + 적중 지점의 짧은 고리
     slime.jig = Math.min(1.5, (slime.jig || 0) + 0.85);
@@ -1197,7 +1200,7 @@ export class World2D {
           if (!s.alive) continue;
           const d = Math.hypot(p.pos.x - s.group.position.x, p.pos.z - s.group.position.z);
           if (d < 1.2 * s.scale && p.pos.y > 0.1 && p.pos.y < 2.2) {
-            this.hitSlime(s, p.damage, p.attrId);
+            this.hitSlime(s, p.damage, p.attrId, p.source);
             this.burst(p.pos.clone(), p.color, 8, 3.5);
             dead = true;
             break;

@@ -208,6 +208,22 @@ let previewStage = null;
 let lastFrame = performance.now();
 let introDone = false;
 
+// ───────── 퀘스트 · 튜토리얼 · 길안내 화살표 (2026-12-18) ─────────
+const TUT_KEY = 'cg_tutorial_v1';
+const QUEST_KEY = 'cg_quest_v1';
+const ARROW_KEY = 'cg_arrow_v1';
+
+const Q = {
+  id: D.QUEST_CHAIN[0],
+  progress: 0,
+  done: false,
+  claimed: {},          // 퀘스트 id -> 받은 횟수 (서버가 정본, 게스트는 로컬)
+  arrow: storeGet(ARROW_KEY) !== '0',
+  charKey: '',
+  busy: false,          // 보상 요청이 서버 응답을 기다리는 중
+};
+const Tut = { open: false, step: 0 };
+
 // ───────── 유틸 ─────────
 function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
 // 두 각도 사이를 최단 경로로 잇는다 (−π~π 차이로 정규화)
@@ -848,9 +864,12 @@ function enterWorld(char) {
   updateStaticHud();
   updateHud(true);
   R.zone = 'village';
+  questRestore(char.quests || null);
   showToast(`${P.name} — ${D.GRADES[P.grade].label} · ${D.attrOf(P.attr).hanja} ${D.attrOf(P.attr).name}`, false, 2600);
   setTimeout(() => showToast('WASD 이동 · Space 점프 · Shift 시프트락 · 클릭/공격 · 1·2 스킬 · Q 대시', false, 2800), 2700);
   if (P.guest) setTimeout(() => showToast('비회원 체험 — 이 화면을 닫으면 진행이 저장되지 않습니다', false, 3600), 6100);
+  // 처음 온 사람에게는 초보자 튜토리얼을 띄운다 (건너뛰기·완료하면 localStorage에 남아 다시 안 뜬다)
+  if (!tutorialDone()) setTimeout(() => { if (R.running && stage && stage.type === 'world' && !tutorialDone()) openTutorial(0); }, 700);
   lastFrame = performance.now();
   // 비회원은 서버에 올릴 것이 없다 — 부르면 401만 남는다
   if (P.loggedIn && !P.guest) Net.tick({ seq: 0, pos: { x: R.pos.x, z: R.pos.z }, yaw: R.yaw, hp: R.hp, mp: R.mp, kills: [] }).catch(() => {});
@@ -1343,41 +1362,56 @@ function updateGame(dt) {
   updateHud(false);
   updateMinimap();
   updateZone();
+  updateQuestArrow();
 }
 
-async function sendTick() {
-  if (R.tickBusy) return;
+async function sendTick(claim) {
+  if (R.tickBusy) return null;
   R.tickBusy = true;
   const kills = R.kills;
   R.kills = [];
   try {
-    const res = await Net.tick({
+    const body = {
       seq: ++R.seq,
       pos: { x: R.pos.x, z: R.pos.z },
       yaw: R.yaw,
       hp: Math.max(0, R.hp),
       mp: Math.max(0, R.mp),
       kills,
-    });
+    };
+    if (claim) body.claim = claim;
+    if (Q.id && D.questOf(Q.id)) {
+      body.quest = { id: Q.id, progress: Q.progress, done: !!Q.done };
+    }
+    const res = await Net.tick(body);
     if (res && res.ok && res.player) {
       const before = { level: P.level, coins: P.coins };
       applyPlayerState(res.player);
-      // 서버가 판정한 레벨업은 조용히 반영 (표시는 클라이언트 예측이 먼저 한다)
+      // 서버가 판정한 레벨업(퀘스트 보상 등) — 표시는 클라이언트 예측이 먼저 하는 처치와 달리 여기서 울린다
       if (P.level > before.level) {
         R.hp = P.derived.maxHp;
         R.mp = P.derived.maxMp;
+        sfx('level');
+        const badge = $('#sp-badge');
+        if (badge) { badge.hidden = false; badge.textContent = P.sp; }
+        if (R.world) {
+          if (R.world.burst) R.world.burst(new THREE.Vector3(R.pos.x, 1.2, R.pos.z), '#ffe9a8', 24, 4.2);
+          if (R.world.addShake) R.world.addShake(0.25);
+        }
       }
       if (res.room) R.world.setRemotePlayers(res.room.players || []);
       updateStaticHud();
+      updateHud(true);
     } else if (res && res.error === '로그인이 필요합니다.') {
-      R.tickBusy = false;
-      return;
+      return res;
     } else {
       // 실패하면 처치를 다음 tick에 다시 넘긴다
       R.kills = kills.concat(R.kills);
     }
+    return res;
   } catch (e) {
     R.kills = kills.concat(R.kills);
+    return null;
   } finally {
     R.tickBusy = false;
     R.lastSync = performance.now();
@@ -1404,10 +1438,10 @@ function useSkill(n) {
   if (n === 1) {
     const dir = aimDirection();
     origin.addScaledVector(dir, 0.55);
-    R.world.castBolt(origin, dir, P.attr, dmg, 27, 0.28);
+    R.world.castBolt(origin, dir, P.attr, dmg, 27, 0.28, null, 'skill');
     R.cds.s1 = 1.0 * P.derived.cdMul;
   } else {
-    R.world.castNova(new THREE.Vector3(R.pos.x, 0, R.pos.z), P.attr, dmg, 5.4);
+    R.world.castNova(new THREE.Vector3(R.pos.x, 0, R.pos.z), P.attr, dmg, 5.4, null, 'skill');
     R.cds.s2 = 3.2 * P.derived.cdMul;
   }
   R.world.playCast(n);
@@ -1424,7 +1458,7 @@ function basicAttack() {
   const dmg = 7.5 * P.derived.atkMul * P.derived.power;
   const dir = aimDirection();
   const origin = new THREE.Vector3(R.pos.x, 1.15, R.pos.z).addScaledVector(dir, 0.5);
-  R.world.castBolt(origin, dir, P.attr, dmg, 31, 0.19, '#ffe6b0');
+  R.world.castBolt(origin, dir, P.attr, dmg, 31, 0.19, '#ffe6b0', 'attack');
   sfx('attack', { attr: P.attr });
 }
 
@@ -1502,6 +1536,7 @@ function onSlimeDie(slime) {
   }
   updateStaticHud();
   updateSkillBar();
+  questOnKill(slime);
 }
 
 function hurtPlayer(dmg) {
@@ -1704,6 +1739,22 @@ function updateMinimap() {
     mmCtx.fill();
   }
 
+  // 퀘스트 목표 (길안내 화살표가 켜져 있을 때만) — 미니맵에도 금빛 마름모로 띄운다
+  if (Q.arrow) {
+    const tgt = questTarget();
+    if (tgt) {
+      mmCtx.save();
+      mmCtx.translate(toX(tgt.x), toY(tgt.z));
+      mmCtx.rotate(Math.PI / 4);
+      mmCtx.fillStyle = '#ffe08a';
+      mmCtx.strokeStyle = 'rgba(30, 20, 5, .85)';
+      mmCtx.lineWidth = 1.5;
+      mmCtx.fillRect(-3.6, -3.6, 7.2, 7.2);
+      mmCtx.strokeRect(-3.6, -3.6, 7.2, 7.2);
+      mmCtx.restore();
+    }
+  }
+
   // 플레이어
   mmCtx.save();
   mmCtx.translate(half, half);
@@ -1739,6 +1790,7 @@ function updateZone() {
   $('#zone-name').textContent = z === 'field' ? '변두리 · 슬라임 사냥터' : '변두리 마을';
   // 사냥터에서는 BGM에 낮은 박동이 더해진다 (같은 곡, 다른 기분)
   Sound.setScene(z);
+  questOnReach(z);
 }
 
 // ───────── 스탯 / 메뉴 ─────────
@@ -1845,7 +1897,11 @@ $('#btn-music').addEventListener('click', () => { Sound.setMusic(!Sound.musicOn)
 $('#btn-sfx').addEventListener('click', () => { Sound.setSfx(!Sound.sfxOn); updateSoundUi(); });
 updateSoundUi();
 
-$('#btn-resume').addEventListener('click', () => $('#modal-menu').classList.remove('show'));
+  $('#btn-resume').addEventListener('click', () => $('#modal-menu').classList.remove('show'));
+$('#btn-tutorial').addEventListener('click', () => {
+  $('#modal-menu').classList.remove('show');
+  openTutorial(0);
+});
 $('#btn-save').addEventListener('click', async () => {
   if (P.guest) { showToast('비회원은 저장되지 않습니다', false, 1600); return; }
   const res = await sendTick();
@@ -1863,6 +1919,7 @@ $('#btn-logout').addEventListener('click', async () => {
   stage = null;
   R.world = null;
   $('#modal-menu').classList.remove('show');
+  closeTutorial(false);
   // 로그인 화면에서는 곡을 멈춘다 (다시 시작하면 도입에서 이어서 흐른다)
   Sound.stopMusic(0.8);
   showScreen('login');
@@ -1883,10 +1940,446 @@ window.addEventListener('pagehide', () => {
   }
 });
 
+// ───────── 퀘스트 · 튜토리얼 · 길안내 화살표 (2026-12-18) ─────────
+// 퀘스트 정의·보상·연쇄는 data.js(QUEST_DEFS)가 단일 출처다. 서버(app.py)도 같은 보상표를
+// QUEST_REWARDS로 들고 있어서 XP·코인·레벨업은 tick 응답의 정본으로 확정된다.
+function questCharKey() {
+  return (P.username || 'guest') + ':' + (P.name || '');
+}
+
+function questSave() {
+  storeSet(QUEST_KEY, JSON.stringify({
+    char: Q.charKey, id: Q.id, progress: Q.progress, done: Q.done, claimed: Q.claimed,
+  }));
+}
+
+function questLoadLocal() {
+  try {
+    const raw = storeGet(QUEST_KEY);
+    if (!raw) return null;
+    const v = JSON.parse(raw);
+    if (!v || typeof v !== 'object') return null;
+    if (v.char !== questCharKey()) return null;
+    if (!D.questOf(v.id)) return null;
+    return v;
+  } catch (e) { return null; }
+}
+
+function questReset() {
+  Q.id = D.QUEST_CHAIN[0];
+  Q.progress = 0;
+  Q.done = false;
+  Q.claimed = {};
+}
+
+function advanceQuestState() {
+  Q.id = D.nextQuestId(Q.id);
+  Q.progress = 0;
+  Q.done = false;
+  const def = D.questOf(Q.id);
+  if (def && def.type === 'auto') { Q.progress = def.goal; Q.done = true; }
+}
+
+// 서버(player.quests) 또는 로컬 저장에서 퀘스트 상태를 읽어 온다.
+function questRestore(serverQuests) {
+  Q.charKey = questCharKey();
+  Q.busy = false;
+  let st = null;
+  let claimed = null;
+  if (serverQuests && typeof serverQuests === 'object' && serverQuests.state && D.questOf(serverQuests.state.id)) {
+    st = serverQuests.state;
+    claimed = serverQuests.claimed;
+  } else {
+    const local = questLoadLocal();
+    if (local) { st = local; claimed = local.claimed; }
+  }
+  if (st) {
+    Q.id = st.id;
+    Q.claimed = (claimed && typeof claimed === 'object') ? { ...claimed } : {};
+    const def = D.questOf(Q.id);
+    Q.progress = clamp(Math.floor(Number(st.progress) || 0), 0, def.goal);
+    Q.done = !!st.done || Q.progress >= def.goal;
+  } else {
+    questReset();
+  }
+  // 마도서 뽑기는 이미 끝난 퀘스트 — 새 캐릭터도 바로 [보상 받기] 상태로 시작한다
+  if (Q.id === 'q_book') { Q.progress = 1; Q.done = true; }
+  // 보상을 이미 받은 비반복 퀘스트가 '완료'인 채로 남아 있으면 다음 퀘스트로 넘긴다
+  let guard = 0;
+  while (Q.done && !D.questOf(Q.id).repeat && (Q.claimed[Q.id] || 0) > 0 && guard++ < 12) {
+    advanceQuestState();
+  }
+  questSave();
+  renderQuest(true);
+  updateQuestArrow(true);
+}
+
+function renderQuest() {
+  const def = D.questOf(Q.id);
+  const panel = $('#quest-panel');
+  if (!def || !panel) return;
+  panel.classList.toggle('done', Q.done);
+  const title = $('#quest-title'), desc = $('#quest-desc'), count = $('#quest-count');
+  const fill = $('#quest-fill'), reward = $('#quest-reward'), claimBtn = $('#btn-quest-claim');
+  title.textContent = def.title;
+  desc.textContent = Q.done ? '완료! 아래 버튼을 눌러 보상을 받는다.' : def.desc;
+  count.textContent = Q.progress + ' / ' + def.goal;
+  fill.style.width = clamp((Q.progress / def.goal) * 100, 0, 100) + '%';
+  reward.innerHTML = `보상 <b>XP ${def.xp}</b> · <b>코인 ${def.coins}</b>${def.repeat ? ' · 반복' : ''}`;
+  claimBtn.hidden = !Q.done;
+  claimBtn.disabled = Q.busy;
+  claimBtn.textContent = Q.busy ? '받는 중…' : '보상 받기';
+  const tgl = $('#btn-quest-arrow');
+  if (tgl) {
+    tgl.classList.toggle('on', Q.arrow);
+    tgl.setAttribute('aria-pressed', Q.arrow ? 'true' : 'false');
+  }
+  const st = $('#quest-arrow-state');
+  if (st) st.textContent = Q.arrow ? 'ON' : 'OFF';
+}
+
+function questMarkDone(def) {
+  Q.done = true;
+  questSave();
+  renderQuest(true);
+  sfx('questDone');
+  showToast(`퀘스트 완료 — ${def.title}  ·  [보상 받기]를 누르자`, true, 2200);
+  const panel = $('#quest-panel');
+  if (panel) { panel.classList.remove('pop'); void panel.offsetWidth; panel.classList.add('pop'); }
+}
+
+function questOnKill(slime) {
+  const def = D.questOf(Q.id);
+  if (!def || def.type !== 'kill' || Q.done) return;
+  const variant = slime.variant || 'normal';
+  if (def.match === 'normal' && variant !== 'normal') return;
+  if (def.match === 'elite' && variant !== 'elite') return;
+  if (def.match === 'king' && variant !== 'king') return;
+  if (def.by === 'skill' && slime.killedBy !== 'skill') return;
+  Q.progress = Math.min(def.goal, Q.progress + 1);
+  questSave();
+  renderQuest(true);
+  if (Q.progress >= def.goal) questMarkDone(def);
+}
+
+function questOnReach(zone) {
+  const def = D.questOf(Q.id);
+  if (!def || def.type !== 'reach' || Q.done) return;
+  if (def.zone && def.zone !== zone) return;
+  Q.progress = def.goal;
+  questSave();
+  renderQuest(true);
+  questMarkDone(def);
+}
+
+function grantRewardLocal(def) {
+  Q.claimed[def.id] = (Q.claimed[def.id] || 0) + 1;
+  P.coins += def.coins;
+  P.xp += def.xp;
+  let leveled = false;
+  while (P.xp >= D.xpToNext(P.level) && P.level < 100) {
+    P.xp -= D.xpToNext(P.level);
+    P.level += 1;
+    P.sp += 1;
+    leveled = true;
+  }
+  if (leveled) {
+    P.derived = computeDerived();
+    R.hp = P.derived.maxHp;
+    R.mp = P.derived.maxMp;
+    sfx('level');
+    const badge = $('#sp-badge');
+    if (badge) { badge.hidden = false; badge.textContent = P.sp; }
+    if (R.world) {
+      if (R.world.burst) R.world.burst(new THREE.Vector3(R.pos.x, 1.2, R.pos.z), '#ffe9a8', 24, 4.2);
+      if (R.world.addShake) R.world.addShake(0.25);
+    }
+  }
+  updateStaticHud();
+  updateHud(true);
+  return leveled;
+}
+
+// 로그인 계정: 서버가 보상표(QUEST_REWARDS)로 판정한다. 0.25초 tick 간격 때문에 건너뛰어지면
+// 서버의 claimed 횟수가 늘어날 때까지 몇 번 다시 보낸다.
+async function requestQuestClaim(def) {
+  const prev = Q.claimed[def.id] || 0;
+  const beforeLevel = P.level;
+  for (let attempt = 0; attempt < 10; attempt++) {
+    let waited = 0;
+    while (R.tickBusy && waited < 1500) { await sleep(40); waited += 40; }
+    if (R.tickBusy) continue;
+    const res = await sendTick(def.id);
+    if (res && res.ok && res.player) {
+      const after = (res.player.quests && res.player.quests.claimed && res.player.quests.claimed[def.id]) || 0;
+      if (after > prev || (res.claimed && res.claimed.indexOf(def.id) >= 0)) {
+        return { leveled: P.level > beforeLevel };
+      }
+    }
+    // 서버 tick 간격 제한(0.25초)보다 길게 쉰다 — 건너뛰어진 tick도 last_tick을 갱신하므로
+    // 0.25초 안에 다시 보내면 영영 간격을 못 채운다.
+    await sleep(320);
+  }
+  return null;
+}
+
+async function claimQuest() {
+  const def = D.questOf(Q.id);
+  if (!def || !Q.done || Q.busy) return;
+  sfx('ui');
+  let leveled = false;
+  if (P.loggedIn && !P.guest) {
+    Q.busy = true;
+    renderQuest();
+    const res = await requestQuestClaim(def);
+    Q.busy = false;
+    if (!res) {
+      showToast('보상을 받지 못했다 — 잠시 뒤 다시 시도해 주세요', false, 1800);
+      renderQuest();
+      return;
+    }
+    leveled = res.leveled;
+    if (leveled) {
+      showToast(`레벨 ${P.level} — 스탯 포인트 1점 (스탯 창에서 투자)`, true, 2200);
+    }
+  } else {
+    leveled = grantRewardLocal(def);
+  }
+  Q.claimed[def.id] = (Q.claimed[def.id] || 0) + 1;
+  sfx('questClaim');
+  advanceQuestState();
+  questSave();
+  renderQuest(true);
+  updateQuestArrow(true);
+  const nd = D.questOf(Q.id);
+  if (levelledToast(leveled)) {
+    showToast(`퀘스트 보상 — XP +${def.xp} · 코인 +${def.coins} · 레벨 UP! 다음: ${nd.title}`, true, 2600);
+  } else {
+    showToast(`퀘스트 보상 — XP +${def.xp} · 코인 +${def.coins}  ·  다음: ${nd.title}`, true, 2400);
+  }
+  const panel = $('#quest-panel');
+  if (panel) { panel.classList.remove('pop'); void panel.offsetWidth; panel.classList.add('pop'); }
+}
+
+function levelledToast(leveled) { return leveled; }
+
+function setQuestArrow(on) {
+  Q.arrow = !!on;
+  storeSet(ARROW_KEY, Q.arrow ? '1' : '0');
+  sfx('ui');
+  renderQuest(true);
+  updateQuestArrow(true);
+}
+
+// 지금 퀘스트가 가리키는 목표 (없으면 null)
+function questTarget() {
+  const def = D.questOf(Q.id);
+  if (!def || Q.done || !R.world) return null;
+  if (def.type === 'reach') {
+    if (def.zone && R.zone === def.zone) return null;
+    return def.target || null;
+  }
+  if (def.type === 'kill') {
+    const want = def.match || 'any';
+    let best = null, bestD = Infinity;
+    let fallback = null, fallbackD = Infinity;
+    for (const s of R.world.slimes) {
+      const v = s.variant || 'normal';
+      if (want === 'normal' && v !== 'normal') continue;
+      if (want !== 'any' && want !== 'normal' && v !== want) continue;
+      const pos = s.group ? s.group.position : null;
+      const home = s.home || pos;
+      const label = v === 'king' ? '왕 슬라임' : v === 'elite' ? '엘리트 슬라임' : '슬라임';
+      if (s.alive && pos) {
+        const d = Math.hypot(pos.x - R.pos.x, pos.z - R.pos.z);
+        if (d < bestD) { bestD = d; best = { x: pos.x, z: pos.z, label }; }
+      }
+      if (home) {
+        const hd = Math.hypot(home.x - R.pos.x, home.z - R.pos.z);
+        if (hd < fallbackD) { fallbackD = hd; fallback = { x: home.x, z: home.z, label }; }
+      }
+    }
+    return best || fallback;
+  }
+  return null;
+}
+
+const _qaV = new THREE.Vector3();
+const _qaRight = new THREE.Vector3();
+const _qaFwd = new THREE.Vector3();
+
+// 화면 좌표 방향 화살표 — 카메라 행렬을 그대로 읽으므로 3D·2D 폴백에서 똑같이 동작한다.
+function updateQuestArrow(force) {
+  const wrap = $('#quest-arrow');
+  if (!wrap) return;
+  const canShow = Q.arrow && R.running && !R.dead && stage && stage.type === 'world' && R.world && R.world.camera;
+  const tgt = canShow ? questTarget() : null;
+  if (!tgt) {
+    wrap.classList.add('hidden');
+    return;
+  }
+  const cam = R.world.camera;
+  cam.updateMatrixWorld(true);
+  const w = canvas.clientWidth || window.innerWidth;
+  const h = canvas.clientHeight || window.innerHeight;
+  _qaV.set(R.pos.x, 1.2 + (R.posY || 0), R.pos.z).project(cam);
+  let px = (_qaV.x * 0.5 + 0.5) * w;
+  let py = (-_qaV.y * 0.5 + 0.5) * h;
+  if (!isFinite(px) || !isFinite(py)) { px = w / 2; py = h / 2; }
+  _qaRight.setFromMatrixColumn(cam.matrixWorld, 0);
+  _qaFwd.setFromMatrixColumn(cam.matrixWorld, 2).negate();
+  const dx = tgt.x - R.pos.x;
+  const dz = tgt.z - R.pos.z;
+  const rDot = dx * _qaRight.x + dz * _qaRight.z;
+  const fDot = dx * _qaFwd.x + dz * _qaFwd.z;
+  const ang = Math.atan2(rDot, fDot);   // 0 = 화면 위(정면), + = 오른쪽
+  const dist = Math.hypot(dx, dz);
+  const radius = Math.min(120, Math.max(92, Math.min(w, h) * 0.2));
+  const ax = clamp(px + Math.sin(ang) * radius, 30, w - 30);
+  const ay = clamp(py - Math.cos(ang) * radius * 0.9, 110, h - 130);
+  wrap.classList.remove('hidden');
+  wrap.style.left = ax.toFixed(1) + 'px';
+  wrap.style.top = ay.toFixed(1) + 'px';
+  const rot = $('#quest-arrow-rot');
+  if (rot) rot.style.transform = `rotate(${ang.toFixed(4)}rad)`;
+  const distEl = $('#quest-arrow-dist');
+  if (distEl) distEl.textContent = dist < 2 ? '도착' : Math.round(dist) + 'm';
+  const lab = $('#quest-arrow-label');
+  if (lab) lab.textContent = tgt.label || '';
+  wrap.classList.toggle('near', dist < 3.5);
+  wrap.dataset.angle = ang.toFixed(4);
+  wrap.dataset.dist = dist.toFixed(2);
+  wrap.dataset.tx = tgt.x.toFixed(2);
+  wrap.dataset.tz = tgt.z.toFixed(2);
+}
+
+$('#btn-quest-arrow').addEventListener('click', () => setQuestArrow(!Q.arrow));
+$('#btn-quest-claim').addEventListener('click', () => { claimQuest(); });
+
+// ───────── 초보자 튜토리얼 ─────────
+function tutorialDone() { return storeGet(TUT_KEY) === '1'; }
+
+function tutorialSteps() {
+  const g = D.GRADES[P.grade] || D.GRADES.seip;
+  const a = D.attrOf(P.attr);
+  const touch = document.body.classList.contains('touch');
+  return [
+    {
+      ico: '📖',
+      title: '네 마도서가 정해졌다',
+      text: `대도서관에서 마도서를 받았다. 네 책은 ${g.label} 등급 · ${a.hanja} ${a.name} 속성이고, 1번 스킬은 '${a.skills[0].name}', 2번 스킬은 '${a.skills[1].name}'이다. 등급·속성·이름은 바꿀 수 없으니 그대로 성장하면 된다.`,
+      keys: ['등급 ' + g.label, '속성 ' + a.name],
+    },
+    {
+      ico: '🕹️',
+      title: '이동 — 마을을 걸어 보자',
+      text: 'PC는 WASD(또는 방향키). 모바일은 화면 왼쪽 아래를 누른 그 자리가 조이스틱 중심이 된다. 손가락을 더 밀수록 빠르게 걷는다.',
+      keys: touch ? ['왼쪽 아래 조이스틱'] : ['W', 'A', 'S', 'D', '방향키'],
+    },
+    {
+      ico: '🦘',
+      title: '점프 · 더블 점프',
+      text: '톡 누르면 점프! 공중에서 한 번 더 누르면 더블 점프로 한 번 더 뜬다. 누르고 있으면 착지할 때마다 계속 뛴다.',
+      keys: touch ? ['점프 버튼'] : ['Space'],
+    },
+    {
+      ico: '🎥',
+      title: '시점 돌리기 · 확대',
+      text: '화면을 드래그하면 시점이 돌아간다. 두 손가락으로 집거나 벌리면(PC는 휠) 화면 거리가 가까워지고 멀어진다.',
+      keys: touch ? ['드래그', '핀치'] : ['드래그', '마우스 휠'],
+    },
+    {
+      ico: '⚔️',
+      title: '기본 공격 · 스킬 · 대시',
+      text: '화면을 톡 치거나 공격 버튼(PC는 F·클릭)으로 기본 공격. 1·2번 버튼(PC는 숫자키 1·2)으로 속성 스킬을 쓴다. Q(대시 버튼)는 짧게 빠르게 빠져나가며 잠깐 무적이다.',
+      keys: touch ? ['공격', '스킬 1·2', '대시'] : ['F / 클릭', '1', '2', 'Q'],
+    },
+    {
+      ico: '🔒',
+      title: '시프트락 (조준 고정)',
+      text: '시프트락을 켜면 캐릭터가 카메라 정면을 고정해서 보고, 십자선 쪽으로 공격·스킬이 나간다. 로블록스 시프트락과 같은 조작이다.',
+      keys: touch ? ['🔒 시프트락'] : ['Shift'],
+    },
+    {
+      ico: '🧭',
+      title: '퀘스트를 따라 사냥터로!',
+      text: '왼쪽 퀘스트 패널에 할 일과 보상이 보인다. 완료되면 [보상 받기]로 XP·코인을 챙기자. 길안내 화살표를 따라 마을 남쪽 길로 내려가면 슬라임 사냥터다. 화살표는 패널의 [🧭 화살표] 버튼으로 끄고 켤 수 있다.',
+      keys: ['퀘스트 패널', '길안내 화살표 ON/OFF'],
+    },
+  ];
+}
+
+function renderTutorial() {
+  const steps = tutorialSteps();
+  const total = steps.length;
+  const i = clamp(Tut.step, 0, total - 1);
+  const s = steps[i];
+  $('#tut-stepno').textContent = `${i + 1} / ${total}`;
+  $('#tut-ico').textContent = s.ico;
+  $('#tut-title').textContent = s.title;
+  $('#tut-text').textContent = s.text;
+  $('#tut-keys').innerHTML = s.keys.map((k) => `<span class="key">${escapeHtml(k)}</span>`).join('');
+  $('#tut-dots').innerHTML = steps.map((_, n) => `<i class="${n === i ? 'on' : ''}"></i>`).join('');
+  $('#tut-back').disabled = i === 0;
+  $('#tut-next').textContent = i === total - 1 ? '모험 시작!' : '다음';
+  // 마지막 단계는 왼쪽 퀘스트 패널을 보여 주려고 카드를 아래로 내린다 (세로 화면)
+  const wrap = $('#tut');
+  if (wrap) wrap.classList.toggle('last', i === total - 1);
+}
+
+function openTutorial(start = 0) {
+  Tut.open = true;
+  Tut.step = start;
+  const el = $('#tut');
+  if (!el) return;
+  el.hidden = false;
+  renderTutorial();
+  sfx('ui');
+}
+
+function closeTutorial(remember = true) {
+  Tut.open = false;
+  const el = $('#tut');
+  if (el) el.hidden = true;
+  if (remember) storeSet(TUT_KEY, '1');
+  sfx('ui');
+}
+
+$('#tut-skip').addEventListener('click', () => closeTutorial());
+$('#tut-back').addEventListener('click', () => {
+  if (Tut.step > 0) { Tut.step -= 1; sfx('ui'); renderTutorial(); }
+});
+$('#tut-next').addEventListener('click', () => {
+  const total = tutorialSteps().length;
+  if (Tut.step >= total - 1) {
+    closeTutorial();
+    showToast('모험 시작! 왼쪽 퀘스트를 확인해 보자', false, 2200);
+    return;
+  }
+  Tut.step += 1;
+  sfx('ui');
+  renderTutorial();
+});
+
 // ───────── 진단 · 테스트용 ─────────
 // 지금 상태를 읽어 볼 수 있게 열어만 둔다 (게임 로직은 이 객체를 쓰지 않는다).
 window.CG = {
-  R, P, Draw, D,
+  R, P, Draw, D, Q,
+  // 퀘스트 · 튜토리얼 · 길안내 진단
+  quest: {
+    claim: () => claimQuest(),
+    setArrow: (on) => setQuestArrow(on),
+    target: () => questTarget(),
+    restore: (s) => questRestore(s),
+    defs: D.QUEST_DEFS,
+  },
+  tutorial: {
+    open: (start) => openTutorial(start || 0),
+    close: () => closeTutorial(),
+    isOpen: () => Tut.open,
+    step: () => Tut.step,
+    done: () => tutorialDone(),
+  },
   // 소리 진단 — 상태·크기 측정·오프라인 렌더(테스트에서 실제 파형을 잰다)
   sound: {
     state: () => Sound.state(),
@@ -1903,6 +2396,10 @@ window.CG = {
     castPose: R.castPose, atkPose: R.atkPose, jumpsLeft: R.jumpsLeft,
     target: R.target ? { variant: R.target.variant, x: R.target.group.position.x, z: R.target.group.position.z } : null,
     joyMag: R.joy.mag || 0, jumpTries: R.jumpTries || 0, jumpHeld: R.jumpHeld, hp: R.hp, mp: R.mp, level: P.level, attr: P.attr, grade: P.grade,
+    coins: P.coins, xp: P.xp, sp: P.sp,
+    quest: { id: Q.id, progress: Q.progress, done: Q.done, arrow: Q.arrow, busy: Q.busy, claimed: { ...Q.claimed } },
+    questTarget: (() => { const t = questTarget(); return t ? { x: t.x, z: t.z, label: t.label } : null; })(),
+    tut: { open: Tut.open, step: Tut.step, done: tutorialDone() },
   }),
 };
 

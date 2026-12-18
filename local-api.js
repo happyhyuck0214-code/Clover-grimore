@@ -15,7 +15,12 @@
 // 저장 단위는 **브라우저 하나**다. 같은 사람이 다른 기기·다른 브라우저에서 열면
 // 다른 계정 저장소가 된다(서버 계정과 달리 기기 간 동기화가 없다).
 
-import { GRADES, ATTR_POOL, rollAttr as rollAttrWeighted, rollBook as rollBookWeighted, STATS, xpToNext } from './data.js';
+import { GRADES, ATTR_POOL, QUEST_DEFS, rollAttr as rollAttrWeighted, rollBook as rollBookWeighted, STATS, xpToNext } from './data.js';
+
+// 퀘스트 보상 — data.js QUEST_DEFS(app.py QUEST_REWARDS와 동일): id -> [xp, coins, 반복 가능]
+const QUEST_REWARDS = Object.fromEntries(
+  Object.values(QUEST_DEFS).map((q) => [q.id, [q.xp, q.coins, !!q.repeat]]),
+);
 
 const DB_KEY = 'cg_local_db_v1';
 
@@ -234,6 +239,7 @@ function playerState(char) {
     yaw: char.yaw,
     room: char.room,
     createdAt: char.createdAt,
+    quests: { ...(char.quests || {}) },
   };
   state.derived = derived(char.grade, stats, char.level);
   return state;
@@ -409,6 +415,7 @@ async function route(path, body, token) {
         lastTick: 0,
         createdAt: t,
         updatedAt: t,
+        quests: {},
       };
       delete db.pending[String(user.id)];
       writeDb(db);
@@ -434,6 +441,19 @@ async function route(path, body, token) {
       let xp = char.xp;
       let coins = char.coins;
       let sp = char.sp;
+      const granted = [];
+
+      // 퀘스트 상태 — 진행도는 클라이언트가 보고하고, 보상은 서버(app.py)처럼 QUEST_REWARDS로 판정한다.
+      const quests = (char.quests && typeof char.quests === 'object') ? { ...char.quests } : {};
+      const claimed = (quests.claimed && typeof quests.claimed === 'object') ? { ...quests.claimed } : {};
+      const qstate = body.quest;
+      if (qstate && typeof qstate === 'object' && typeof qstate.id === 'string' && QUEST_REWARDS[qstate.id]) {
+        quests.state = {
+          id: qstate.id,
+          progress: Math.trunc(clampNumber(qstate.progress, 0, 9999, 0)),
+          done: !!qstate.done,
+        };
+      }
 
       if (t - (char.lastTick || 0) >= TICK_MIN_GAP) {
         let kills = Array.isArray(body.kills) ? body.kills.slice(0, MAX_KILLS_PER_TICK) : [];
@@ -443,6 +463,18 @@ async function route(path, body, token) {
           xp += 20 * monLevel;
           coins += 6 + monLevel * 6;
         }
+        const claimId = body.claim;
+        if (typeof claimId === 'string' && QUEST_REWARDS[claimId]) {
+          const [qXp, qCoins, qRepeat] = QUEST_REWARDS[claimId];
+          const have = Math.trunc(claimed[claimId] || 0);
+          if (qRepeat || have < 1) {
+            xp += qXp;
+            coins += qCoins;
+            claimed[claimId] = have + 1;
+            granted.push(claimId);
+            events.push({ type: 'quest_reward', id: claimId, xp: qXp, coins: qCoins });
+          }
+        }
         while (xp >= xpToNext(level) && level < 100) {
           xp -= xpToNext(level);
           level += 1;
@@ -450,6 +482,8 @@ async function route(path, body, token) {
           events.push({ type: 'levelup', level });
         }
       }
+      quests.claimed = claimed;
+      char.quests = quests;
 
       const maxHp = derived(char.grade, char.stats, level).maxHp;
       const maxMp = GRADE_MANA[char.grade] || 100;
@@ -476,6 +510,7 @@ async function route(path, body, token) {
         player: playerState(char),
         room: { id: char.room, players: roomPlayers(db, char.room, user.id) },
         events,
+        claimed: granted,
         ackSeq: seq,
       };
     }

@@ -1874,7 +1874,8 @@ export class World {
   }
 
   // ---------- 스킬 ----------
-  castBolt(origin, dir, attrId, damage, speed = 26, size = 0.26, tint = null) {
+  // source: 'attack'(기본 공격) | 'skill'(속성 스킬) — 퀘스트(스킬로 처치) 판정에 쓰인다
+  castBolt(origin, dir, attrId, damage, speed = 26, size = 0.26, tint = null, source = 'attack') {
     const attr = attrOf(attrId);
     const g = tint ? buildBolt({ ...attr, color: tint, glow: tint }, size) : buildBolt(attr, size);
     g.position.copy(origin);
@@ -1884,10 +1885,11 @@ export class World {
     this.projectiles.push({
       group: g, dir: dir.clone().normalize(), speed, damage, attrId, life: 2.4, radius: 0.9, trail: 0,
       kind: boltTrailKind(attr), color: attr.color, glow: attr.glow || attr.color, spin: (Math.random() - 0.5) * 8,
+      source,
     });
   }
 
-  castNova(center, attrId, damage, radius = 5.5, tint = null) {
+  castNova(center, attrId, damage, radius = 5.5, tint = null, source = 'skill') {
     const attr = attrOf(attrId);
     const color = tint || attr.color;
     const glow = attr.glow || color;
@@ -1968,15 +1970,16 @@ export class World {
     for (const s of this.slimes) {
       if (!s.alive) continue;
       const d = Math.hypot(s.group.position.x - center.x, s.group.position.z - center.z);
-      if (d <= radius) this.hitSlime(s, damage, attrId);
+      if (d <= radius) this.hitSlime(s, damage, attrId, source);
     }
   }
 
-  hitSlime(slime, damage, attrId) {
+  hitSlime(slime, damage, attrId, source = 'attack') {
     if (!slime.alive) return;
     const mult = attrId ? elementMultiplier(attrId, slime.element) : 1;
     const total = damage * mult;
     slime.hp -= total;
+    slime.killedBy = source;
     slime.flash = 0.15;
     // 적중 피드백 — 흰 섬광 + 쫀득하게 찌그러졌다 돌아오는 몸
     slime.jig = Math.min(1.5, (slime.jig || 0) + 0.85);
@@ -2201,7 +2204,7 @@ export class World {
           if (!s.alive) continue;
           const d = p.group.position.distanceTo(new THREE.Vector3(s.group.position.x, p.group.position.y, s.group.position.z));
           if (d < 1.15 * s.scale) {
-            this.hitSlime(s, p.damage, p.attrId);
+            this.hitSlime(s, p.damage, p.attrId, p.source);
             this.burst(p.group.position.clone(), p.color, 8, 3.5);
             dead = true;
             break;

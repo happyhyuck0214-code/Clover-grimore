@@ -715,6 +715,19 @@ const SIMPLE = {
     });
     hiss(null, { t0: t + 0.3, dur: 0.9, vol: 0.03, filter: 'highpass', f0: 4200, attack: 0.2 });
   },
+  // 퀘스트 완료(2026-12-18) — 반짝이는 두 음 알림
+  questDone(t) {
+    bell(null, { t0: t, f: mtof(84), dur: 0.45, vol: 0.06, ratios: [1, 2, 3], vols: [1, 0.35, 0.12] });
+    bell(null, { t0: t + 0.1, f: mtof(91), dur: 0.6, vol: 0.06, ratios: [1, 2], vols: [1, 0.3] });
+    hiss(null, { t0: t, dur: 0.35, vol: 0.025, filter: 'highpass', f0: 4200, attack: 0.04 });
+  },
+  // 퀘스트 보상 수령 — 동전이 쌓이는 듯한 밝은 아르페지오
+  questClaim(t) {
+    bell(null, { t0: t, f: mtof(79), dur: 0.25, vol: 0.055, ratios: [1, 2.01], vols: [1, 0.35] });
+    bell(null, { t0: t + 0.07, f: mtof(84), dur: 0.3, vol: 0.055, ratios: [1, 2.01], vols: [1, 0.35] });
+    bell(null, { t0: t + 0.14, f: mtof(88), dur: 0.42, vol: 0.06, ratios: [1, 2.01, 3], vols: [1, 0.4, 0.15] });
+    hiss(null, { t0: t + 0.02, dur: 0.5, vol: 0.03, filter: 'highpass', f0: 3800, attack: 0.1 });
+  },
   hurt(t) {
     tone(null, { t0: t, dur: 0.24, f0: 190, f1: 68, type: 'sawtooth', vol: 0.1, lp: 900, lpTo: 300 });
     hiss(null, { t0: t, dur: 0.2, vol: 0.07, filter: 'lowpass', f0: 800, f1: 220 });
